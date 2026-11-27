@@ -38,6 +38,7 @@
     "backup": "node scripts/backup.mjs backup",
     "restore": "node scripts/backup.mjs restore",
     "check:protocols": "pnpm build && node scripts/check-protocols.mjs",
-    "check:protocols:live": "pnpm build && node scripts/check-protocols-live.mjs"
+    "check:protocols:live": "pnpm build && node scripts/check-protocols-live.mjs",
+    "check:shared-capacity": "pnpm --filter @ai-gateway/contracts build && pnpm --filter @ai-gateway/control-plane build && node scripts/check-shared-capacity.mjs"
   }
 }

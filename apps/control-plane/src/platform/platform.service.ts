@@ -11,14 +11,14 @@ import {guardrailPolicy,prepareGuardrailPolicy,checkGuardrail,type SafetyQuery} 
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, Optional, ServiceUnavailableException, UnauthorizedException } from '@nestjs/common';
 import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import type { ApplicationDetail, ApprovalDetail, AuthorizeRequest, CallErrorQuery, CallQuery, ModelRange, PlatformCommand, ProjectDetail, PurposeView, ReasonCode, ReconciliationRequest, RequestLimitDiagnostic, UsageLimits, VerificationRun, WorkspaceState } from '@ai-gateway/contracts';
-import { modelProtocols,protocolUrl,estimateChatInput,isRequestReference,summarizeVerification } from '@ai-gateway/contracts';
+import { modelProtocols,protocolUrl,estimateChatInput,isRequestReference,summarizeVerification,effectiveUsageLimits,sharedCapacityLimits } from '@ai-gateway/contracts';
 import { admissionOptionsForBatch, admissionDenialMessage } from '../store/admission';
 import { reconciliationCalculation } from '../store/accounting';
 import { DemoStore } from '../store/demo.store';
 import { WorkspaceRepository } from './workspace.repository';
 import { activeMember, availableModels, hash, now, operator, pick, range } from './validation';
 import { businessDenial, canApprove, futureGrantStatus,manager, memberModels, newId, owner, publicMember, publicKey, syncResources, valid } from './domain';
-import { memberCandidate,memberImportRows,resourceAction,ruleCandidate } from './resource-actions';
+import { memberCandidate,memberImportRows,prepareSharedCapacity,resourceAction,ruleCandidate,serviceSharedCapacityId } from './resource-actions';
 import { prepareApprovalRepair,prepareDistribution,prepareSettings,workflowAction } from './workflow-actions';
 import { automaticMatches } from './automatic-onboarding';
 import { prepareOrganizationChange } from './organization-changes';
@@ -91,7 +91,7 @@ export class PlatformService {
     return {notificationChannels:hasPermission(actor,'administration.manage')?s.monitoring?.channels??[]:[],upstreamCredentials:hasPermission(actor,'credentials.read')?(s.upstreamCredentials??[]).map(publicUpstreamCredential):[],providers:admin?modelProviders(s.providers):[],revision:s.revision,actor:publicMember(actor),settings:s.settings,pendingReviewCount:calls?.summary.pendingReview??null,callDataQuality:calls?'collected' as const:'collection_failed' as const,
       organizations:s.organizations,members:s.members.filter(m=>admin||peers.has(m.id)).map(m=>admin||m.id===actor.id?publicMember(m):{id:m.id,name:m.name,directoryId:m.directoryId,organizationId:m.organizationId,category:m.category,validUntil:m.validUntil,active:m.active,roles:m.roles}),
       definitions:admin?s.definitions:s.definitions.filter(d=>purposes.some(p=>(p.catalogModels??p.models).some(m=>m.modelId===d.modelId))),
-      services:admin?s.services:[],pools:admin?s.pools:[],plans:admin?s.plans:[],rules:admin?s.rules:[],
+      services:admin?s.services:[],pools:admin?s.pools:[],plans:admin?s.plans:[],rules:admin?s.rules:[],sharedCapacities:admin?(s.sharedCapacities??[]):[],
       entitlements:s.entitlements.filter(e=>financial||e.memberId===actor.id).map(e=>({...e,futureGrantStatus:futureGrantStatus(s,e)})),projects,applications,
       approvals:s.approvals.filter(a=>financial||a.applicantId===actor.id||canApprove(s,actor,a)).map(a=>({...a,responsibleIds:activeReviewers.filter(m=>canApprove(s,m,a)).map(m=>m.id)})),
       keys:s.keys.filter(k=>!k.internal&&(hasPermission(actor,'audit.read')||k.ownerId===actor.id)).map(publicKey),distributions:financial?s.distributions:[],audit:hasPermission(actor,'audit.read')?s.audit.slice(-500):[],
@@ -207,7 +207,7 @@ export class PlatformService {
   private needsPreview(c:PlatformCommand){
     if(['pricing.update','notification.channel.save','credential.save','delete.provider'].includes(c.type))return true;
     if(c.type==='save.definition'&&c.payload.id&&c.payload.billingMultiplier!==undefined)return true;
-    return ['save.project','save.application','project.reclaim','project.return','project.extend','application.reclaim','application.extend','guardrail.update','save.pool','save.member','save.rule','import.members','project.fund','project.allocate','project.members','project.end','application.fund','distribution.execute','key.status','keys.status','settings.update','settings.retention','retention.run','entitlement.revoke','entitlements.migrate','auto.apply','usage.reconcile','approval.repair','approval.close'].includes(c.type)
+    return ['save.project','save.application','project.reclaim','project.return','project.extend','application.reclaim','application.extend','guardrail.update','save.pool','save.member','save.rule','import.members','project.fund','project.allocate','project.members','project.end','application.fund','distribution.execute','key.status','keys.status','settings.update','settings.retention','retention.run','entitlement.revoke','entitlements.migrate','auto.apply','usage.reconcile','approval.repair','approval.close','save.shared-capacity'].includes(c.type)
       ||(['save.member','save.organization','save.project','save.application','save.service','save.provider'].includes(c.type)&&!!c.payload.id);
   }
   async preview(actorId:string,c:PlatformCommand){
@@ -314,6 +314,30 @@ export class PlatformService {
       impact.ruleAudience=results.length;impact.automaticGrants=results;impact.totalAmount=c.type==='auto.apply'?Number(results.reduce((n,m)=>n+m.amount,0).toFixed(6)):0;impact.ruleApplication=c.type==='save.rule'?'仅保存规则，后续新增或属性变更时匹配；存量须另行预览应用':'本次应用于现有匹配成员';
       impact.stoppedFutureGrants=s.entitlements.filter(e=>futureGrantStatus(s,e)==='scheduled'&&futureGrantStatus(draft,e)!=='scheduled').map(e=>({memberId:e.memberId,planName:e.planSnapshot.name}));
     }
+    if(c.type==='save.shared-capacity'){
+      const {capacity,existing,generated}=prepareSharedCapacity(s,p);
+      const affected=s.services.filter(service=>service.sharedCapacityId===capacity.id);
+      const describe=(configured:UsageLimits|undefined)=>{
+        const value=effectiveUsageLimits(configured,s.settings.limits);
+        const summary=value.mode==='none'?'本级不额外限制':[['RPM',value.rpm],['TPM',value.tpm],['并发',value.concurrency],['单次输出',value.maxOutputTokens]].filter(([,limit])=>limit!==undefined).map(([label,limit])=>`${label} ${limit}`).join(' · ')||'未设置数值';
+        return configured?summary:`继承企业默认保护 · ${summary}`;
+      };
+      impact.sharedCapacity={identifier:generated?'保存后生成':capacity.id,name:capacity.name,registered:!!existing,active:capacity.active,serviceCount:affected.length,services:affected.map(service=>service.name),
+        before:generated?'尚未登记':describe(sharedCapacityLimits(s.sharedCapacities,capacity.id)),after:describe(sharedCapacityLimits([capacity],capacity.id)),
+        appliesTo:capacity.active?'保存后，该组的新准入按此上限判定，已预占请求继续使用原计数作用域。':'停用后该组回落为继承企业默认保护，保留原分组计数与服务引用。'};
+    }
+    if(c.type==='save.service'){
+      const existing=s.services.find(service=>service.id===p.id),beforeId=existing?.sharedCapacityId??null;
+      const afterId=serviceSharedCapacityId(s,p.sharedCapacityId,beforeId);
+      if(beforeId!==afterId){
+        const label=(id:string|null)=>{
+          if(!id)return '不共用共享容量';
+          const capacity=s.sharedCapacities?.find(item=>item.id===id);
+          return capacity?.name??`${id}（未登记，继承企业默认）`;
+        };
+        impact.sharedCapacityMove={before:label(beforeId),after:label(afterId),appliesTo:'保存后的新准入按变更后的共享容量配置判定',existingHold:'已预占的请求继续使用原计数作用域。'};
+      }
+    }
     if(c.type==='save.pool'){
       impact.related={plans:s.plans.filter(plan=>plan.range.poolId===p.id).map(plan=>plan.id),entitlements:s.entitlements.filter(e=>e.range.poolId===p.id).map(e=>e.memberId),projects:s.projects.filter(project=>project.range.poolId===p.id).map(project=>project.id),applications:s.applications.filter(app=>app.range.poolId===p.id).map(app=>app.id)};
       const before=s.pools.find(pool=>pool.id===p.id)?.entries??[],after=Array.isArray(p.entries)?p.entries as {definitionId:string;serviceId:string;open:boolean;weight?:number;priority?:number}[]:[];
@@ -346,7 +370,7 @@ export class PlatformService {
         authorizeCommand(s,actor,c);
         if(prior)return {result:prior.result,replayed:true,revision:s.revision};
         if(c.expectedRevision!==undefined&&c.expectedRevision!==s.revision)throw new ConflictException('workspace changed; reload before saving');
-        if(this.needsPreview(c))this.verifyPreview(c,actorId,s.revision);
+        if(this.needsPreview(c)||c.type==='save.service'&&c.previewToken)this.verifyPreview(c,actorId,s.revision);
         const actorName=actor.name;
         let result:unknown;
         if(c.type==='guardrail.update'){result=s.guardrail=this.prepareSafety(s,c.payload,actorId);}

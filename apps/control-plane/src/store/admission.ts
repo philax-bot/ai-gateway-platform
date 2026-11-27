@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import type { AdmissionScope, AdmissionSnapshot, AuthorizeRequest, PriceSnapshot, ReasonCode, RoutingCandidate, RequestLimitDiagnostic, UsageLimits } from '@ai-gateway/contracts';
 import { businessDenial } from '../platform/domain';
 import type {AdmissionWorkspace} from './admission-policy-lock';
-import {effectiveUsageLimits,modelProviders} from '@ai-gateway/contracts';
+import {effectiveUsageLimits,modelProviders,sharedCapacityLimits} from '@ai-gateway/contracts';
 
 export const LEGACY_RESERVATION_AMOUNT=0.02;
 /** Initial reservation only; never used as a generation limit. Models may override it. */
@@ -121,7 +121,7 @@ function admissionForServiceBatch(state:AdmissionWorkspace|undefined,input:Autho
   }
   append(`pool:${pool.id}`,pool.limits);
   append(`service:${service.id}`,service.limits);append(`service-model:${service.id}:${definition.id}`,mapping.limits);
-  if(service.sharedCapacityId)append(`shared:${service.sharedCapacityId}`,undefined);
+  if(service.sharedCapacityId)append(`shared:${service.sharedCapacityId}`,sharedCapacityLimits(state.sharedCapacities,service.sharedCapacityId));
   const estimatedInputTokens=input.estimatedInputTokens??0;
   const contextInputTokens=kind==='embeddings'?(input.maxInputTokens??estimatedInputTokens):estimatedInputTokens;
   const outputLimit=Math.min(...outputCaps,definition.contextTokens-contextInputTokens);

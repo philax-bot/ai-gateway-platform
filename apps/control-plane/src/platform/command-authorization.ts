@@ -13,6 +13,7 @@ const commandPermissions:Record<string,Permission> = {
   'save.definition':'models.write',
   'save.service':'models.write',
   'save.pool':'models.write',
+  'save.shared-capacity':'models.write',
   'pricing.update':'pricing.write',
   'credential.save':'credentials.write',
   'save.alert-rule':'monitoring.write',

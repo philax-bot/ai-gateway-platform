@@ -24,6 +24,8 @@ export interface ModelDefinition {
   vendor?:string; capabilities?:ModelCapability[]; maxOutputTokens?:number;
 }
 export interface UsageLimits { mode: 'inherit' | 'none' | 'custom'; rpm?: number; tpm?: number; concurrency?: number; maxOutputTokens?: number }
+/** One physical upstream quota shared by several model services. Identifiers that were never registered keep inheriting the enterprise default, and a stopped group falls back to it without losing its counters or references. */
+export interface SharedCapacity { id: string; name: string; limits: UsageLimits; active: boolean }
 export interface ServiceModel {
   meter?:import('./model-kinds.js').MeterPrice;
   costPrice?: { inputPrice:number; outputPrice:number; cachedInputPrice:number } | null;
@@ -103,6 +105,7 @@ export interface Distribution {
 export interface Session { tokenHash: string; memberId: string; createdAt: string; expiresAt: string }
 export interface WorkspaceSettings { name: string; timezone: 'Asia/Shanghai'; personalDefaultPoolId: string | null; projectDefaultPoolId: string | null; limits: UsageLimits; retentionDays: number; retentionAutomatic?:boolean }
 export interface WorkspaceState {
+  sharedCapacities?:SharedCapacity[];
   upstreamCredentials?:import('./upstream-credentials.js').UpstreamCredential[];
   providers?:import('./model-kinds.js').ModelProvider[];
   guardrail?: import('./guardrail.js').GuardrailPolicy;
@@ -200,7 +203,7 @@ export interface PlatformSnapshot {
   pendingReviewCount:number|null;callDataQuality:'collected'|'collection_failed';
   revision: number; actor: PublicMember; settings: WorkspaceSettings; organizations: Organization[];
   members: (Pick<PublicMember,'id'|'name'|'organizationId'|'roles'|'active'> & Partial<PublicMember>)[];
-  definitions: ModelDefinition[]; services: ModelService[]; pools: ModelPool[]; plans: Plan[]; rules: AutoRule[];
+  definitions: ModelDefinition[]; services: ModelService[]; pools: ModelPool[]; plans: Plan[]; rules: AutoRule[]; sharedCapacities: SharedCapacity[];
   entitlements: (Entitlement & {futureGrantStatus:'scheduled'|'manually_stopped'|'rule_not_matching'|'inactive'})[]; projects: (Project & {attention?:ProjectAttention;memberApprovalReviewers?:{id:string;name:string}[]})[]; applications: Application[]; approvals: (Approval & {responsibleIds?:string[]})[];
   keys: Omit<ManagedKey,'keyHash'|'onlineSessionHash'>[]; distributions: Distribution[]; audit: AuditEntry[]; notifications: Notification[];
   quotaBatches: BusinessQuotaBatch[]; projectBudgets: ProjectBudgetBatch[];

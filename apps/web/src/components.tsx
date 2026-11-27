@@ -51,7 +51,20 @@ export function Modal({title,onClose,children,footer,className}:{title:string;on
 }
 export function EditorDialog({editor,onClose,onCreate,returnTo}:{editor:Editor;onClose:(result?:unknown)=>void;onCreate?:(field:FieldSpec,values:FormValues)=>void;returnTo?:string}){
   const [values,setValues]=useState(editor.initial),[busy,setBusy]=useState(false),[error,setError]=useState(''),[denied,setDenied]=useState(false),formId=useId();
-  async function save(event:FormEvent){event.preventDefault();if(busy||denied)return;setBusy(true);setError('');try{if(await editor.submit(values))onClose(editor.getResult?.());}catch(error){setError(error instanceof Error?error.message:'保存失败');setDenied(error instanceof ApiError&&error.status===403);}finally{setBusy(false);}}
+  async function save(event:FormEvent){
+    event.preventDefault();
+    if(busy||denied)return;
+    const submitter=(event.nativeEvent as SubmitEvent).submitter;
+    setBusy(true);setError('');
+    try{
+      if(await editor.submit(values))onClose(editor.getResult?.());
+      // The submit button is disabled while the confirmation modal is open.
+      else if(submitter)requestAnimationFrame(()=>submitter.focus({preventScroll:true}));
+    }catch(error){
+      setError(error instanceof Error?error.message:'保存失败');
+      setDenied(error instanceof ApiError&&error.status===403);
+    }finally{setBusy(false);}
+  }
   const visible=editor.fields.filter(field=>!field.show||field.show(values)),groups=[...new Set(visible.map(f=>f.group).filter((value):value is string=>!!value))];
   const field=(spec:FieldSpec)=><div key={spec.key} className={['textarea','import','multiple','person'].includes(spec.type??'')?'wide-field':undefined}><Field spec={{...spec,options:spec.optionsWhen?.(values)??spec.options,required:spec.required||spec.requiredWhen?.(values)}} value={values[spec.key]??(spec.type==='multiple'?[]:'')} onChange={value=>setValues(previous=>({...previous,...spec.onChange?.(value,previous),[spec.key]:value}))}/>{spec.create&&onCreate&&<button className="link-button field-create" type="button" disabled={busy} onClick={()=>onCreate(spec,values)}>{spec.create.label}</button>}</div>;
   return <Modal title={editor.title} onClose={()=>{if(!busy)onClose();}} footer={denied?<button className="primary" type="button" onClick={()=>onClose()}>{returnTo?'返回上一步':'关闭并返回'}</button>:<><button className="ghost" type="button" disabled={busy} onClick={()=>onClose()}>{returnTo?'返回上一步':'取消'}</button><button className={editor.danger?'danger-button':'primary'} disabled={busy} type="submit" form={formId}>{busy?'处理中…':editor.submitLabel??'继续'}</button></>}><form id={formId} onSubmit={event=>void save(event)}>

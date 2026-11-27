@@ -6,14 +6,36 @@ import {modelKind,modalityPaths,poolRouting,serviceBaseUrl} from './model-config
 import {modelProviders,type ModelProvider} from '@ai-gateway/contracts';
 import {quotaExpiry,now} from './validation';
 import { BadRequestException, ConflictException, ForbiddenException } from '@nestjs/common';
-import type { AutoRule, Member, ModelService, Plan,WorkspaceState } from '@ai-gateway/contracts';
+import type { AutoRule, Member, ModelService, Plan,SharedCapacity,WorkspaceState } from '@ai-gateway/contracts';
 import type { WorkspaceTransaction } from './workspace.repository';
-import { activeMember, availableModels, expiry, limits, operator, passwordHash, pick, range, strings, text, amount } from './validation';
-import { endProject,grantPlan, manager, matches, newId, owner, publicMember, valid } from './domain';
+import { activeMember, availableModels, limits, operator, passwordHash, pick, range, strings, text, amount } from './validation';
+import { endProject, manager, newId, owner, publicMember, valid } from './domain';
 import { saveAlertRule } from './monitoring.domain';
 import { applyAutomatic } from './automatic-onboarding';
 import { prepareOrganizationChange } from './organization-changes';
 import { applicationBillingMode, MODEL_CAPABILITIES, type ModelCapability, type ApplicationBillingMode } from '@ai-gateway/contracts';
+
+export function serviceSharedCapacityId(s:WorkspaceState,value:unknown,previous:string|null):string|null{
+  if(value===undefined||value===previous)return previous;
+  if(value===null||value==='')return null;
+  if(typeof value!=='string'||!s.sharedCapacities?.some(capacity=>capacity.id===value&&capacity.active)){
+    throw new BadRequestException('共享容量标识未登记或已停用，请先在「容量与保护」登记后再绑定');
+  }
+  return value;
+}
+
+export function prepareSharedCapacity(s:WorkspaceState,p:Record<string,unknown>){
+  const list=s.sharedCapacities??[];
+  const existing=p.id==null?null:pick(list,p.id,'shared capacity');
+  const identifier=p.identifier;
+  // Historical identifiers are already part of the counter key. Keep their exact spelling.
+  const known=typeof identifier==='string'&&(list.some(capacity=>capacity.id===identifier)||s.services.some(service=>service.sharedCapacityId===identifier));
+  const generated=!existing&&(identifier==null||identifier==='');
+  const id=existing?.id??(generated?newId('shared-capacity'):known?identifier:text(identifier,'identifier',100));
+  if(!existing&&list.some(capacity=>capacity.id===id))throw new ConflictException(`共享容量标识“${id}”已登记`);
+  const capacity:SharedCapacity={id,name:text(p.name,'name',100),limits:limits(p.limits),active:p.active!==false};
+  return {capacity,existing,generated};
+}
 
 export function memberCandidate(s:WorkspaceState,p:Record<string,unknown>,withPassword=true){
   const existing=p.id?pick(s.members,p.id,'member'):null,directoryId=text(p.directoryId,'directoryId',100);
@@ -151,9 +173,10 @@ export async function resourceAction(tx:WorkspaceTransaction,actor:Member,type:s
       if(!suppliedPaths||typeof suppliedPaths!=='object'||Array.isArray(suppliedPaths)||Object.keys(suppliedPaths).some(k=>!['responses','messages'].includes(k)))throw new BadRequestException('invalid protocol paths');
       for(const protocol of ['responses','messages']as const){const path=(suppliedPaths as Record<string,unknown>)[protocol];if(path!==undefined&&path!==''){if(typeof path!=='string'||path.length>500||!/^\/(?!\/)[A-Za-z0-9_./~-]+$/.test(path)||path.includes('..'))throw new BadRequestException('protocol paths must be relative absolute paths on the same service');protocolPaths[protocol]=path;}}
       const connectionShape=(items:ModelService['mappings'])=>items.map(m=>[m.definitionId,m.upstreamModel]).sort((a,b)=>a[0].localeCompare(b[0]));
-      const changed=!existing||(existing.providerId??'openai-compatible')!==providerId||!!rawSecret||JSON.stringify(existing.modalityPaths??{})!==JSON.stringify(paths??{})||JSON.stringify(existing.videoCancellation??null)!==JSON.stringify(videoCancellation??null)||existing.baseUrl!==baseUrl||existing.credentialRef!==credentialRef||existing.credentialId!==credentialId||JSON.stringify(existing.protocolPaths??{})!==JSON.stringify(protocolPaths)||JSON.stringify(connectionShape(existing.mappings))!==JSON.stringify(connectionShape(mappings));
+      const changed=!existing||(existing.providerId??'openai-compatible')!==providerId||!!rawSecret||JSON.stringify(existing.modalityPaths??{})!==JSON.stringify(paths??{})||JSON.stringify(existing.videoCancellation??null)!==JSON.stringify(videoCancellation??null)||existing.baseUrl!==baseUrl||existing.credentialRef!==credentialRef||(existing.credentialId??null)!==(credentialId??null)||JSON.stringify(existing.protocolPaths??{})!==JSON.stringify(protocolPaths)||JSON.stringify(connectionShape(existing.mappings))!==JSON.stringify(connectionShape(mappings));
+      const sharedCapacityId=serviceSharedCapacityId(s,p.sharedCapacityId,existing?.sharedCapacityId??null);
       const service:ModelService={videoCancellation,credentialId,providerId,modalityPaths:paths,id:serviceId,name:text(p.name,'name',100),baseUrl,credentialRef,mappings,active:p.active!==false,protocolPaths,protocolCapabilities:changed?undefined:existing?.protocolCapabilities,
-        verification:changed?'unverified':existing!.verification,verificationMessage:changed?'连接配置已变更，需要重新验证':existing!.verificationMessage,verifiedAt:changed?null:existing!.verifiedAt,configVersion:(existing?.configVersion??0)+(changed?1:0),limits:limits(p.limits),sharedCapacityId:p.sharedCapacityId?String(p.sharedCapacityId):null};
+        verification:changed?'unverified':existing!.verification,verificationMessage:changed?'连接配置已变更，需要重新验证':existing!.verificationMessage,verifiedAt:changed?null:existing!.verifiedAt,configVersion:(existing?.configVersion??0)+(changed?1:0),limits:limits(p.limits),sharedCapacityId};
       const previousEndpoint=existing?.baseUrl??null,endpointChanged=!!existing&&existing.baseUrl!==baseUrl;
       if(existing)Object.assign(existing,service);else s.services.push(service);
       if(endpointChanged)s.audit.push({
@@ -183,6 +206,11 @@ export async function resourceAction(tx:WorkspaceTransaction,actor:Member,type:s
       }
       const pool={routing:poolRouting(p.routing===undefined?existing?.routing:p.routing),id:existing?.id??newId('pool'),name:text(p.name,'name',100),entries,limits:limits(p.limits)};
       if(existing)Object.assign(existing,pool);else s.pools.push(pool);return pool;
+    }
+    case 'save.shared-capacity':{
+      const {capacity,existing}=prepareSharedCapacity(s,p);
+      if(existing)Object.assign(existing,capacity);else (s.sharedCapacities??=[]).push(capacity);
+      return capacity;
     }
     case 'save.plan':{
       const existing=p.id?pick(s.plans,p.id,'plan'):null;

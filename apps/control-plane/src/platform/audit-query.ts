@@ -11,13 +11,13 @@ const actionNames:Record<string,string>={
   'save.project':'保存项目','project.members':'调整项目成员','project.fund':'发放项目预算','project.allocate':'分配项目成员额度','project.end':'结束项目','project.closed':'记录项目回收',
   'save.application':'保存应用','application.fund':'发放应用额度','application.billing_changed':'切换应用计费模式','approval.submit':'提交申请','approval.withdraw':'撤回申请','approval.close':'关闭未生效申请','approval.decide':'处理审批','approval.execute':'执行已批准事项','approval.repair':'修正执行参数','approval.execution_repaired':'记录审批修正','approval.execution_failed':'记录审批执行失败',
   'key.issue':'签发密钥','key.status':'调整密钥状态','keys.status':'批量调整密钥','settings.update':'调整企业设置','settings.retention':'调整保留策略','retention.run':'清理运行辅助记录','notification.read':'读取站内通知','periodic.run':'检查周期发放','usage.reconcile':'核对调用费用',
-  'credential.save':'维护上游凭据','pricing.update':'调整模型计价','alert.silence':'调整告警静默','notification.channel.save':'配置通知接收端','notification.delivery.retry':'重试通知投递','save.alert-rule':'保存告警规则','alert.ack':'知晓告警','alert.opened':'触发业务告警','alert.recovered':'恢复业务告警','alert.collection_opened':'记录采集故障','alert.collection_recovered':'记录采集恢复',
+  'credential.save':'维护上游凭据','pricing.update':'调整模型计价','save.shared-capacity':'登记或调整共享容量','alert.silence':'调整告警静默','notification.channel.save':'配置通知接收端','notification.delivery.retry':'重试通知投递','save.alert-rule':'保存告警规则','alert.ack':'知晓告警','alert.opened':'触发业务告警','alert.recovered':'恢复业务告警','alert.collection_opened':'记录采集故障','alert.collection_recovered':'记录采集恢复',
 };
 const systems:Record<string,string>={system:'系统','system:monthly':'周期发放任务','system:monitor':'监控任务','system:retention':'保留策略任务'};
 const record=(value:unknown):Record<string,unknown>=>value&&typeof value==='object'&&!Array.isArray(value)?value as Record<string,unknown>:{};
 const string=(value:unknown)=>typeof value==='string'?value:'';
 const labels:Record<string,string>={pending:'待审批',approved:'已批准待生效',effective:'已生效',failed:'执行失败',rejected:'已驳回',withdrawn:'已撤回',closed:'已关闭',active:'已启用',disabled:'已停用',revoked:'已吊销',ended:'已结束',paused:'已暂停',passed:'验证通过',unverified:'尚未验证',manual:'手动开通',automatic:'自动开通',approval:'审批开通'};
-const name=(s:WorkspaceState,id:string)=>[...(s.providers??[]),...(s.upstreamCredentials??[]),...(s.monitoring?.channels??[]),...s.members,...s.organizations,...s.projects,...s.applications,...s.definitions,...s.services,...s.pools,...s.plans,...s.rules,...s.keys,...(s.monitoring?.rules??[])].find(v=>v.id===id)?.name;
+const name=(s:WorkspaceState,id:string)=>[...(s.providers??[]),...(s.upstreamCredentials??[]),...(s.monitoring?.channels??[]),...(s.sharedCapacities??[]),...s.members,...s.organizations,...s.projects,...s.applications,...s.definitions,...s.services,...s.pools,...s.plans,...s.rules,...s.keys,...(s.monitoring?.rules??[])].find(v=>v.id===id)?.name;
 const amount=(value:number)=>`${value.toLocaleString('zh-CN',{minimumFractionDigits:2,maximumFractionDigits:6})} 元`;
 
 export function auditObjectId(command:PlatformCommand,result:unknown):string|null{

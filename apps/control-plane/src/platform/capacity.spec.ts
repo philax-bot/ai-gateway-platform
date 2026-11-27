@@ -17,6 +17,18 @@ describe('authoritative capacity readings',()=>{
     expect(rows.find(r=>r.kind==='pool')!.rpm.percent).toBe(80);expect(rows.find(r=>r.kind==='pool')!.tpm.limit).toBeNull();
     const overloaded=capacityRows(resources,{...counters,rows:[{scopeId:service.scopeId,requests:700,tokens:0,active:0}]});expect(overloaded[0].rpm.percent).toBeGreaterThan(100);
   });
+  it('reads a registered shared capacity limit and falls back to the enterprise default when the group is stopped',()=>{
+    const s=initialWorkspace();s.settings.limits={mode:'custom',rpm:600};
+    s.services[0].sharedCapacityId='deepseek-official';s.services.push({...structuredClone(s.services[0]),id:'second'});
+    const sharedRow=()=>capacityResources(s).filter(row=>row.kind==='shared');
+    expect(sharedRow()).toHaveLength(1);
+    // The row always carries the effective limit: unregistered falls back to the enterprise default.
+    expect(sharedRow()[0]).toMatchObject({resourceId:'deepseek-official',name:'deepseek-official',inherited:true,limits:{mode:'custom',rpm:600}});
+    s.sharedCapacities=[{id:'deepseek-official',name:'DeepSeek 官方',limits:{mode:'custom',rpm:100},active:true}];
+    expect(sharedRow()[0]).toMatchObject({name:'DeepSeek 官方',inherited:false,limits:{mode:'custom',rpm:100}});
+    s.sharedCapacities[0].active=false;
+    expect(sharedRow()[0]).toMatchObject({name:'DeepSeek 官方',inherited:true,limits:{mode:'custom',rpm:600}});
+  });
   it('resets minute counters without dropping active reservations, counts no duplicate scopes and excludes expired/finalized holds',async()=>{
     vi.useFakeTimers({toFake:['Date']});vi.setSystemTime('2026-11-12T01:00:59Z');
     const store=new DemoStore(),scopeId='test:pool:a';

@@ -102,6 +102,19 @@ describe('trusted admission and immutable billing',()=>{
     shared.state.members.find(m=>m.id===shared.request().identity.subjectId)!.limits={mode:'none'};shared.state.pools[0].limits={mode:'none'};shared.state.entitlements[0].planSnapshot.limits={mode:'none'};
     expect((await shared.store.authorize(shared.request())).decision).toBe('allow');expect((await shared.store.authorize(shared.request())).reasonCode).toBe('rate_limited');
   });
+  it('enforces a registered shared capacity limit across services and falls back to the enterprise default once it is stopped',async()=>{
+    const {store,state,request}=configured(),second=addSource(state);
+    for(const s of [state.services[0],second]){s.sharedCapacityId='deepseek-official';s.limits={mode:'none'};}
+    state.settings.limits={mode:'none'};
+    state.members.find(m=>m.id===request().identity.subjectId)!.limits={mode:'none'};state.pools[0].limits={mode:'none'};state.entitlements[0].planSnapshot.limits={mode:'none'};
+    state.sharedCapacities=[{id:'deepseek-official',name:'DeepSeek 官方',limits:{mode:'custom',rpm:2},active:true}];
+    expect((await store.authorize(request())).decision).toBe('allow');
+    expect((await store.authorize(request())).decision).toBe('allow');
+    expect((await store.authorize(request())).reasonCode).toBe('rate_limited');
+    // A stopped group falls back to the enterprise default without losing the shared scope or its counters.
+    state.sharedCapacities[0].active=false;
+    expect((await store.authorize(request())).decision).toBe('allow');
+  });
   it('allows same-price quote fallback but never changes a pinned tariff',async()=>{
     const {store,state,request,batch}=configured(),source=addSource(state);
     const quoted=admissionForBatch(state,request(),batch).admission!;

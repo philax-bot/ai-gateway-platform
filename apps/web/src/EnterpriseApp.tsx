@@ -287,6 +287,18 @@ function ReviewBanner(){return import.meta.env.VITE_REVIEW_MODE==='true'?<div cl
 function Impact({pending,data}:{pending:Pending;data:PlatformSnapshot}){
   const p=pending.command.payload,impact=pending.preview.impact;
 
+  if(impact.sharedCapacity){
+    const group=impact.sharedCapacity as {identifier:string;name:string;active:boolean;before:string;after:string;services:string[];appliesTo:string};
+    return <>
+      <dl className="detail-list">
+        <div><dt>共享容量</dt><dd>{group.name} · {group.identifier}</dd></div>
+        <div><dt>保存后状态</dt><dd>{group.active?'启用':'停用'}</dd></div>
+        <div><dt>受影响服务</dt><dd>{group.services.join('、')||'暂无关联服务'}</dd></div>
+      </dl>
+      <ChangeSummary label="共享容量变更" beforeLabel="当前" afterLabel="保存后" items={[{label:'生效上限',before:group.before,after:group.after}]}/>
+      <p className="secondary">{group.appliesTo}</p>
+    </>;
+  }
   if(pending.command.type==='approval.close')return <><ChangeSummary label="关闭影响" beforeLabel="当前" afterLabel="关闭后" items={[{label:'申请',before:<Status value={data.approvals.find(a=>a.id===p.id)?.status??'approved'}/>,after:'已关闭 · 不再执行'},{label:'额度',before:'本单未发放',after:'现有余额保持不变'}]}/><p className="request-reason">关闭原因：{String(p.reason)}</p><p className="secondary">原申请、审批与失败记录保留。关闭后可重新申请。</p></>;
   if(pending.command.type==='approval.submit'||pending.command.type==='approval.decide'){
     const approval=data.approvals.find(a=>a.id===p.id),kind=(p.kind??approval?.kind) as import('@ai-gateway/contracts').ApprovalKind;
@@ -345,6 +357,13 @@ function Impact({pending,data}:{pending:Pending;data:PlatformSnapshot}){
     {!!p.reason&&<div><dt>处理说明</dt><dd>{String(p.reason)}</dd></div>}
     {impact.originalHold!==undefined&&<><div><dt>原预占</dt><dd>{money(Number(impact.originalHold))}</dd></div><div><dt>核对后实际费用</dt><dd>{money(Number(impact.amount))}</dd></div><div><dt>原批次余额变化</dt><dd>{Number(impact.balanceChange)>=0?'释放':'补扣'} {money(Math.abs(Number(impact.balanceChange)))}</dd></div></>}
   </dl>{!!impact.endpointChange&&(()=>{const change=impact.endpointChange as {before:string;after:string;credential:string|null;sendsCredential:string};return <p className="notice warning">{change.sendsCredential}。请确认新地址由该供应商或本企业自建服务控制；本次变更会单独记录“记录上游地址变更”审计。</p>;})()}{Array.isArray(impact.members)&&<><p className="secondary">{String(impact.scopeDescription??'本次名单')} · 方案 {String(impact.planName??'')}</p><Table headers={['成员','本次结果','金额','到期日','说明']} rows={(impact.members as {id:string;name:string;included:boolean;amount:number;expiresAt:string;reason:string}[]).map(m=>[memberIdentity(data,m.id),m.included?'纳入':'跳过 / 排除',money(m.amount),m.included?date(m.expiresAt):'—',m.reason||'—'])}/></>}
+    {!!impact.sharedCapacityMove&&(()=>{
+      const move=impact.sharedCapacityMove as {before:string;after:string;appliesTo:string;existingHold:string};
+      return <>
+        <ChangeSummary label="共享容量变更" beforeLabel="当前" afterLabel="保存后" items={[{label:'共享容量组',before:move.before,after:move.after}]}/>
+        <p className="secondary">{move.appliesTo}。{move.existingHold}</p>
+      </>;
+    })()}
     {!!impact.initialGrant&&(()=>{const g=impact.initialGrant as {amount:number;expiresAt?:string;destination:string};return <p className="notice">初始额度 {money(g.amount)} → {g.destination}{g.expiresAt?` · ${date(g.expiresAt)}`:''}。创建与授额一起生效。</p>;})()}
     {!!impact.quotaChange&&(()=>{const q=impact.quotaChange as {title:string;objectName:string;batchId:string;amount:number;availableAmount:number;remainingAmount:number;beforeExpiresAt:string;expiresAt:string;destination:string;affectedMembers:number};return <><h3>{q.title} · {q.objectName}</h3><Table headers={['批次','当前可调整','本次金额','调整后','期限变化']} rows={[[q.batchId,money(q.availableAmount),money(q.amount),money(q.remainingAmount),`${date(q.beforeExpiresAt)} → ${date(q.expiresAt)}`]]}/><p>{q.destination}。{q.affectedMembers?`同步调整 ${q.affectedMembers} 个成员额度批次。`:''}执行时重新检查可用余额；已预占金额不会提前退回。</p></>;})()}
     {!!impact.objectChange&&(()=>{const c=impact.objectChange as {beforeOwner:string;afterOwner:string;ownerChanged:boolean;beforeState:string;afterState:string;keys:{name:string;masked:string;status:string}[];pending:string[];modelChange:boolean;beforeModels:string[];afterModels:string[];handoffKeys:string;project:boolean};return <><h3>对象变更影响</h3><p>负责人：{c.beforeOwner} → {c.afterOwner} · 状态：{c.beforeState} → {c.afterState}。{c.modelChange?'模型范围将改变，影响现有凭证的新调用。':''}余额及期限保持原规则，暂停不延期。</p>{c.ownerChanged&&<p className="notice warning">{c.project?'原经理保留成员身份，新经理接管管理职责。':c.handoffKeys==='revoke'?'交接时吊销现有密钥，请由新负责人重新签发。':'现有密钥继续有效，旧负责人保存的完整密钥仍可能调用。'}未完成申请 {c.pending.length} 项，生效前重新检查职责；不适用申请应关闭并重新提交。</p>}{c.modelChange&&<Table headers={['模型范围','变更前','变更后']} rows={[["当前可用模型",c.beforeModels.join('、')||'无',c.afterModels.join('、')||'无']]}/>}
