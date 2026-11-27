@@ -25,7 +25,7 @@ import { OrganizationImpact } from './OrganizationImpact';
 import {RetentionCountsView,retentionTotal} from './RetentionSettings';
 
 const labels:Record<string,string>={available:'可用模型',overview:'运营工作台',usage:'用量驾驶舱',leaderboard:'排行榜',
-  'cockpit-light':'浅色驾驶舱','cockpit-tech':'深蓝驾驶舱','cockpit-beacon':'大屏驾驶舱',providers:'供应商',models:'模型服务',pools:'模型池',capacity:'容量与保护',catalog:'模型目录',members:'组织与成员',onboarding:'为人员开通',plans:'开通方案',projects:'项目',applications:'应用',keys:'密钥与接入',approvals:'申请与审批',calls:'调用记录',reviews:'费用核对',monitoring:'运行监控',safety:'安全围栏',settings:'企业设置',home:'开始使用',quota:'我的额度',online:'在线使用',multimodal:'多模态工作台','media-tasks':'视频任务中心',agent:'在线 Agent',notifications:'通知'};
+  'cockpit-light':'浅色驾驶舱','cockpit-tech':'深蓝驾驶舱','cockpit-beacon':'大屏驾驶舱',providers:'供应商',models:'模型服务',pools:'模型池',capacity:'容量与保护',catalog:'模型登记',members:'组织与成员',onboarding:'为人员开通',plans:'开通方案',projects:'项目',applications:'应用',keys:'密钥与接入',approvals:'申请与审批',calls:'调用记录',reviews:'费用核对',monitoring:'运行监控',safety:'安全围栏',settings:'企业设置',home:'开始使用',quota:'我的额度',online:'在线使用',multimodal:'多模态工作台','media-tasks':'视频任务中心',agent:'在线 Agent',notifications:'通知'};
 /* One line per page: what this page is for and what the numbers mean. Shown under
    the page title so an operator does not have to read the panel text to orient. */
 const ledes:Record<string,string>={
@@ -36,7 +36,7 @@ const ledes:Record<string,string>={
   'cockpit-tech':'三版驾驶舱并列演示之二：深蓝底 + 青色霓虹，切角指标卡与发光排名条，适合大屏投放。',
   'cockpit-beacon':'三版驾驶舱并列演示之三：信标大屏版，深墨主数值带只出现一次，2×3 面板承载分布与趋势。',
   catalog:'查看已登记模型的来源、配置价格和开放范围，按需进入原配置流程。',
-  providers:'供应商是接入来源模板：先看已接通的连接，再看能力确认与凭据状态，接入服务后到模型服务验证。',
+  providers:'从内置模板或自定义供应商接入服务，并在模型服务页验证连接。',
   models:'接入上游服务，管理模型映射、价格与连接验证。通过验证并确认价格后，在模型池中开放使用。',
   pools:'组合模型服务并控制开放范围：先看来源构成与容量，再用同一页的解释看候选排序与跳过原因。',
   capacity:'查看各边界的保护配置、继承来源与共享关系，按对应对象调整请求上限。',
@@ -70,7 +70,13 @@ export function EnterpriseApp(){
   const [openTabs,setOpenTabs]=useState<OpenTab[]>([]),[menuOpen,setMenuOpen]=useState(false),[narrow,setNarrow]=useState(false);
   const scrollPositions=useRef<Record<string,number>>({});
   const menuButtonRef=useRef<HTMLButtonElement>(null);
-  function closeMenu(){setMenuOpen(false);window.setTimeout(()=>menuButtonRef.current?.focus(),20);}
+  function closeMenu(){
+    const previous=document.activeElement;
+    setMenuOpen(false);
+    window.setTimeout(()=>{
+      if(document.activeElement===previous||document.activeElement===document.body)menuButtonRef.current?.focus();
+    },20);
+  }
   useEffect(()=>{
     const query=window.matchMedia('(max-width: 900px)'),sync=()=>setNarrow(query.matches);
     sync();query.addEventListener('change',sync);
@@ -87,13 +93,15 @@ export function EnterpriseApp(){
     });
   }
   const [editor,setEditor]=useState<Editor|null>(null),[providerPick,setProviderPick]=useState<{onPick:(providerId:string)=>void}|null>(null),[pending,setPending]=useState<Pending|null>(null),[busy,setBusy]=useState(false);
+  const [workflowTask,setWorkflowTask]=useState<{editor:Editor;page:string}|null>(null);
+  const workflowTaskOpener=useRef<HTMLElement|null>(null);
   const [detail,setDetail]=useState<{title:string;content:DetailContent}|null>(null),[secret,setSecret]=useState<{value:string;keyId:string|null}|null>(null),[purposeId,setPurposeId]=useState('personal');
   const [uiMode,setUiMode]=useUiDesign(),[paletteOpen,setPaletteOpen]=useState(false);
   const messageRef=useRef<HTMLDivElement>(null),revealMessage=useRef(false);
   const [messageAction,setMessageAction]=useState<{label:string;page:string}|null>(null);
   useEffect(()=>{
     if(revealMessage.current&&message&&!editor&&!pending&&!detail&&!secret&&messageRef.current){messageRef.current.scrollIntoView({block:'center',behavior:'instant'});revealMessage.current=false;}
-  },[message,editor,pending,detail,secret]);
+  },[message,editor,pending,detail,secret,workflowTask]);
   const sidebar=uiMode==='sidebar',next=uiMode==='next',azure=uiMode==='azure',beacon=uiMode==='beacon',v4Shell=azure||beacon,docked=sidebar||v4Shell,desk=next||docked;
   useEffect(()=>{
     if((!desk&&operations)||!data||menuOpen||editor||pending||detail||secret)return;
@@ -147,7 +155,7 @@ export function EnterpriseApp(){
   },[data,operations,page,targetId]);
   function resetSession(){
     scrollPositions.current={};setOnlineModelRequest(undefined);
-    setData(null);setEditor(null);setSecret(null);setDetail(null);setPurposeId('personal');setOperations(false);setPaletteOpen(false);setMenuOpen(false);setOpenTabs([]);setPage('home');setTargetId(null);setMessage('');setMessageAction(null);
+    setData(null);setEditor(null);setWorkflowTask(null);setSecret(null);setDetail(null);setPurposeId('personal');setOperations(false);setPaletteOpen(false);setMenuOpen(false);setOpenTabs([]);setPage('home');setTargetId(null);setMessage('');setMessageAction(null);
     setPending(previous=>{previous?.resolve(null);return null;});
   }
   async function refresh(isCurrent:()=>boolean=()=>true){
@@ -172,6 +180,9 @@ export function EnterpriseApp(){
         const service=result.result as {name:string;verification:string};
         setMessage(`模型服务“${service.name}”保存成功。${service.verification==='passed'?'当前连接验证仍有效。':'下一步请到“模型服务”验证连接，验证通过后再加入模型池开放使用。'}`);
         setMessageAction({label:service.verification==='passed'?'查看模型服务':'前往验证连接',page:'models'});
+      }else if(command.type==='save.pool'&&!command.payload.id){
+        const pool=result.result as {name:string;entries:{open:boolean}[]};
+        setMessage(`模型池“${pool.name}”已创建。${pool.entries.some(entry=>entry.open)?'请核对开放范围。':'来源默认暂不开放，可在模型池详情中调整。'}`);
       }else if(command.type==='save.provider')setMessage('供应商保存成功，可以从对应行接入服务。');
       else if(command.type==='credential.save')setMessage('上游凭据保存成功，可在模型服务中选择；轮换后的关联服务需要重新验证。');
       else if(command.type==='settings.retention')setMessage('保留策略已保存。实际执行方式和最近结果可在下方查看。');
@@ -186,8 +197,9 @@ export function EnterpriseApp(){
       else setMessage(`${actions[command.type]??'操作'}已完成`);revealMessage.current=true;return result.result;
     }catch(error){await refresh();setMessage(error instanceof Error?error.message:'操作失败');throw error;}
   }
-  async function run(type:string,payload:Record<string,unknown>,confirm=true):Promise<unknown|null>{
+  async function run(type:string,payload:Record<string,unknown>,confirm:boolean|PlatformCommand=true):Promise<unknown|null>{
     const command:PlatformCommand={type,payload,idempotencyKey:crypto.randomUUID()};
+    if(typeof confirm==='object')return apply(confirm);
     if(!confirm)return apply(command);
     let preview:Preview;
     try{preview=await previewCommand(command);}catch(error){await refresh();throw error;}
@@ -202,7 +214,21 @@ export function EnterpriseApp(){
   const action=(work:()=>Promise<unknown>)=>void work().catch(error=>setMessage(error instanceof Error?error.message:'操作失败'));
   if(loading)return <div className="loading-state">正在连接企业工作空间…</div>;
   if(!data)return <><ReviewBanner/><DesignSwitch mode={uiMode} onChange={setUiMode} className="login-design-switch"/><Login setup={setup} tokenRequired={setupTokenRequired} message={message} modern={desk} onInitialized={()=>{setSetup(false);setSetupTokenRequired(false);}} onDone={async()=>{setSetup(false);setMessage('');await refresh();}}/></>;
-  const d=data,admin=hasOperationsAccess(d.actor),isOps=operations&&admin,edit=makeEditors(d,run,setEditor,onPick=>setProviderPick({onPick}));
+  const d=data,admin=hasOperationsAccess(d.actor),isOps=operations&&admin;
+  const showWorkflowTask=!!workflowTask&&isOps&&page===workflowTask.page;
+  const focusedElement=()=>document.activeElement instanceof HTMLElement?document.activeElement:null;
+  const edit=makeEditors(d,run,next=>{
+    if(!next.review){setEditor(next);return;}
+    if(workflowTask){navigate(workflowTask.page);return;}
+    const focus=focusedElement();
+    if(!focus?.closest('dialog'))workflowTaskOpener.current=focus;
+    setWorkflowTask({editor:next,page});
+  },onPick=>{if(workflowTask)navigate(workflowTask.page);else{workflowTaskOpener.current=focusedElement();setProviderPick({onPick});}});
+  function closeWorkflowTask(){
+    const opener=workflowTaskOpener.current;
+    setWorkflowTask(null);workflowTaskOpener.current=null;
+    requestAnimationFrame(()=>{if(!revealMessage.current&&opener?.isConnected)opener.focus({preventScroll:true});});
+  }
   const managesProjects=d.actor.roles.includes('operator')||d.projects.some(p=>p.managerId===d.actor.id&&p.status==='active');
   const availablePages=operationsPages(d.actor);
   const navigation=isOps?availablePages.primary:['home','available','online','multimodal','media-tasks','agent','quota'];
@@ -266,9 +292,10 @@ export function EnterpriseApp(){
       <div className={`page ${next?'v2-page':''}`}>
         {next&&<div className="v2-scope" aria-hidden="true"><span>{isOps?'运营空间':'个人空间'}</span><span className="v2-scope-sep">/</span><b>{labels[page]}</b><span className="v2-scope-date">{dateLabel}</span></div>}
         {v4Shell&&<div className="page-context" aria-hidden="true"><span>{spaceLabel}</span><span className="page-context-date">{dateLabel}</span></div>}
-        <section className="heading"><div><span className="eyebrow">{isOps?'OPERATIONS':'PERSONAL WORKSPACE'}</span><h1>{navLabel(page)}</h1>{v4Shell&&ledes[page]&&<p className="page-lede">{ledes[page]}</p>}</div>{!selfRefreshing&&<button className="ghost" onClick={()=>void refresh()}>刷新数据</button>}</section>{message&&<div ref={messageRef} className="notice" role="status">{message}{messageAction&&<button className="link-button" onClick={()=>navigate(messageAction.page)}>{messageAction.label}</button>}</div>}
+        {showWorkflowTask?<section className="heading"><div><span className="eyebrow">模型管理 / {navLabel(page)}</span><h1>{workflowTask.editor.title}</h1></div></section>:<section className="heading"><div><span className="eyebrow">{isOps?'OPERATIONS':'PERSONAL WORKSPACE'}</span><h1>{navLabel(page)}</h1>{v4Shell&&ledes[page]&&<p className="page-lede">{ledes[page]}</p>}</div>{!selfRefreshing&&<button className="ghost" onClick={()=>void refresh()}>刷新数据</button>}</section>}{message&&!showWorkflowTask&&<div ref={messageRef} className="notice" role="status">{message}{messageAction&&<button className="link-button" onClick={()=>navigate(messageAction.page)}>{messageAction.label}</button>}</div>}
         {page!=='monitoring'&&d.callDataQuality==='collection_failed'&&<div className="notice warning" role="alert">调用统计暂不可用，费用待核对数量未知。{isOps?<button className="link-button" onClick={()=>navigate('monitoring')}>检查监控采集 →</button>:'请联系企业运营检查采集。'}</div>}
-        {mountedTabs.map(tab=><div key={tab.page} data-page={tab.page} hidden={tab.page!==page} className={desk?'v2-page-enter':''}><WorkspacePages data={d} page={tab.page} targetId={tab.targetId} active={tab.page===page} isOps={isOps} edit={edit} purposeId={purposeId} setPurpose={setPurposeId} setPage={navigate} onlineModelRequest={onlineModelRequest} onUseModel={(purposeId,modelId)=>{setPurposeId(purposeId);setOnlineModelRequest({purposeId,modelId,requestId:crypto.randomUUID()});navigate((d.definitions.find(model=>model.modelId===modelId)?.kind??'chat')==='chat'?'online':'multimodal');}} run={run} refresh={refresh} action={action} detail={(title,content)=>setDetail({title,content})}/></div>)}
+        {mountedTabs.map(tab=><div key={tab.page} data-page={tab.page} hidden={tab.page!==page||showWorkflowTask} className={desk?'v2-page-enter':''}><WorkspacePages data={d} page={tab.page} targetId={tab.targetId} active={tab.page===page} isOps={isOps} edit={edit} purposeId={purposeId} setPurpose={setPurposeId} setPage={navigate} onlineModelRequest={onlineModelRequest} onUseModel={(purposeId,modelId)=>{setPurposeId(purposeId);setOnlineModelRequest({purposeId,modelId,requestId:crypto.randomUUID()});navigate((d.definitions.find(model=>model.modelId===modelId)?.kind??'chat')==='chat'?'online':'multimodal');}} run={run} refresh={refresh} action={action} detail={(title,content)=>setDetail({title,content})}/></div>)}
+        {workflowTask&&<div hidden={!showWorkflowTask}><EditorFlow editor={workflowTask.editor} data={d} run={run} refresh={refresh} onClose={closeWorkflowTask} inPage/></div>}
       </div>
     </main>
     {docked&&<div className={`${v4Shell?'v4-backdrop':'v3-backdrop'} ${menuOpen?'open':''}`} onClick={closeMenu} aria-hidden="true"/>}

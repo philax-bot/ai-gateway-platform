@@ -27,7 +27,7 @@ export function providerMark(id:string,name=id):ProviderMark{
   return BUILTIN_MARKS[id]??{label:shortLabel(name),color:`hsl(${hueOf(id)} 46% 40%)`};
 }
 
-export function markTint(color:string){return `${color}1f`;}
+export function markTint(color:string){return `color-mix(in srgb, ${color} 12%, transparent)`;}
 
 export function providerHost(baseUrl:string){
   if(!baseUrl)return '';

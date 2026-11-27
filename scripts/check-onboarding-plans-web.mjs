@@ -57,9 +57,14 @@ export async function checkOnboardingPlans({cp,model,web,seeded,cdp,evaluate,wai
   await waitFor(`!!document.querySelector('[role="listbox"]')`);
   await evaluate(`[...document.querySelectorAll('[role="option"]')].find(el=>el.textContent.includes('方案回填本地来源')).click()`);
   await evaluate(`document.querySelector('[role="listbox"]')?.focus()`);await pressKey('Escape');
+  await click('下一步：选择路由策略',dialog);
+  await evaluate(`(${dialog}).querySelector('input[type="radio"][value="stable"]').click()`);
+  await click('下一步：核对并创建',dialog);
   await waitFor(`${dialog}?.querySelector('h2')?.textContent==='创建模型池'&&[...(${dialog}).querySelectorAll('summary')].some(s=>s.textContent.includes('模型开放状态'))`);
   await evaluate(`(()=>{const s=[...(${dialog}).querySelectorAll('summary')].find(s=>s.textContent.includes('模型开放状态'));s.parentElement.open=true;})()`);
-  await field(`方案回填本地来源 · ${definition.name}`,'yes');await save('继续');
+  await field(`方案回填本地来源 · ${definition.name}`,'yes');await click('更新核对',dialog);
+  await waitFor(`(${dialog}).querySelector('.modal-footer .primary').textContent==='创建模型池'`);
+  await click('创建模型池',dialog);
   await waitFor(`${dialog}?.querySelector('h2')?.textContent==='创建个人开通方案'`);
   const nestedPool=(await state()).pools.find(p=>p.name==='弹窗回填模型池');
   check(await value('方案名称')==='就地新建方案'&&await value('每次发放金额（CNY）')==='27'&&await value('模型池')===nestedPool.id,'nested pool creation preserves the plan draft and fills the new pool');

@@ -18,6 +18,9 @@ export const MODEL_CAPABILITIES = {text:'文本',vision:'图片理解',tools:'�
 export type ModelCapability = keyof typeof MODEL_CAPABILITIES;
 export interface ModelDefinition {
   kind?:import('./model-kinds.js').ModelKind;
+  officialPresetId?:string;
+  providerIds?:string[];
+  referencePrices?:import('./model-reference-price.js').ModelReferencePrice[];
   billingMultiplier?:number;
   id: string; name: string; modelId: string; contextTokens: number; estimatedOutputTokens?:number; description: string; active: boolean;
   /** Operator-maintained discovery metadata, not admission limits or automatic verification. */
@@ -26,7 +29,13 @@ export interface ModelDefinition {
 export interface UsageLimits { mode: 'inherit' | 'none' | 'custom'; rpm?: number; tpm?: number; concurrency?: number; maxOutputTokens?: number }
 /** One physical upstream quota shared by several model services. Identifiers that were never registered keep inheriting the enterprise default, and a stopped group falls back to it without losing its counters or references. */
 export interface SharedCapacity { id: string; name: string; limits: UsageLimits; active: boolean }
+export type ServicePriceTarget = 'baseline' | 'cost';
+export type ServicePriceCurrency = 'CNY' | 'USD';
+export type ServicePriceAmounts = {inputPrice:number|null;outputPrice:number|null;cachedInputPrice:number|null} | {price:number};
+export interface OriginalServicePrice {currency:'USD';yuanPerDollar:number;amounts:ServicePriceAmounts}
 export interface ServiceModel {
+  /** Prices used for admission and settlement are CNY; operator-entered USD and its locked rate are retained here. */
+  originalPricing?:Partial<Record<ServicePriceTarget,OriginalServicePrice>>;
   meter?:import('./model-kinds.js').MeterPrice;
   costPrice?: { inputPrice:number; outputPrice:number; cachedInputPrice:number } | null;
   definitionId: string; upstreamModel: string; inputPrice: number | null; outputPrice: number | null;
@@ -103,7 +112,7 @@ export interface Distribution {
   memberIds: string[]; expiresAt: string; createdAt: string; results: { memberId: string; status: 'granted' | 'skipped' | 'failed'; reason: string; batchId: string | null;expiresAt?:string|null;amount?:number;entitlementId?:string|null;planVersion?:number }[];
 }
 export interface Session { tokenHash: string; memberId: string; createdAt: string; expiresAt: string }
-export interface WorkspaceSettings { name: string; timezone: 'Asia/Shanghai'; personalDefaultPoolId: string | null; projectDefaultPoolId: string | null; limits: UsageLimits; retentionDays: number; retentionAutomatic?:boolean }
+export interface WorkspaceSettings { name: string; timezone: 'Asia/Shanghai'; personalDefaultPoolId: string | null; projectDefaultPoolId: string | null; limits: UsageLimits; retentionDays: number; retentionAutomatic?:boolean; yuanPerDollar?:number|null }
 export interface WorkspaceState {
   sharedCapacities?:SharedCapacity[];
   upstreamCredentials?:import('./upstream-credentials.js').UpstreamCredential[];

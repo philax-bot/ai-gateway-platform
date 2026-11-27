@@ -43,6 +43,43 @@ describe('billing configuration and visibility',()=>{
     await expect(execute(platform,{type:'save.service',payload:{...service,id:undefined,mappings:[{...mapping,inputPrice:2,outputPrice:8,cachedInputPrice:0.4}]},idempotencyKey:crypto.randomUUID()})).rejects.toThrow('上游成本价为必填');
     expect((await repository.read()).services).toHaveLength(1);
   });
+  it('previews and stores original currencies independently and freezes the exchange rate for unchanged prices',async()=>{
+    const store=new DemoStore(),repository=new WorkspaceRepository(store);await repository.initialize();
+    const platform=new PlatformService(repository,store),service=(await repository.read()).services[0],mapping=service.mappings[0];
+    const costPrice={inputPrice:1,outputPrice:2,cachedInputPrice:0};
+    const input={definitionId:mapping.definitionId,inputPrice:2,outputPrice:8,cachedInputPrice:0.4,costPrice,priceCurrencies:{baseline:'USD',cost:'CNY'}};
+    const command=(payload:Record<string,unknown>,type='pricing.update')=>({type,payload,idempotencyKey:crypto.randomUUID()});
+    const change=(entry:Record<string,unknown>)=>command({serviceId:service.id,mappings:[entry]});
+    await expect(execute(platform,change(input))).rejects.toThrow('尚未设置美元结算汇率');
+    await execute(platform,command({yuanPerDollar:7.25},'settings.update'));
+    const preview=await platform.preview('operator-demo-001',change(input));
+    expect(preview.impact.servicePricing).toMatchObject([{afterBase:'2 / 8 / 0.4 USD / 百万 Token（按 7.25 折合 14.5 / 58 / 2.9 CNY / 百万 Token）',afterCost:'1 / 2 / 0 CNY / 百万 Token'}]);
+    await execute(platform,change(input));
+    const saved=async()=>(await repository.read()).services[0].mappings[0];
+    expect(await saved()).toMatchObject({inputPrice:14.5,outputPrice:58,cachedInputPrice:2.9,costPrice,
+      originalPricing:{baseline:{currency:'USD',yuanPerDollar:7.25,amounts:{inputPrice:2,outputPrice:8,cachedInputPrice:0.4}}}});
+    expect((await saved()).originalPricing?.cost).toBeUndefined();
+    await execute(platform,command({yuanPerDollar:8},'settings.update'));
+    await execute(platform,change({...input,priceCurrencies:{baseline:'USD',cost:'USD'}}));
+    expect(await saved()).toMatchObject({inputPrice:14.5,costPrice:{inputPrice:8,outputPrice:16,cachedInputPrice:0},
+      originalPricing:{baseline:{yuanPerDollar:7.25},cost:{yuanPerDollar:8}}});
+    await execute(platform,change({definitionId:mapping.definitionId}));
+    expect((await saved()).originalPricing?.baseline?.yuanPerDollar).toBe(7.25);
+  });
+  it('normalizes metered USD prices and rejects partial or unrecognized currency changes',async()=>{
+    const store=new DemoStore(),repository=new WorkspaceRepository(store);await repository.initialize();
+    const platform=new PlatformService(repository,store);
+    await repository.transact(async tx=>{tx.state.definitions[0].kind='image';tx.state.settings.yuanPerDollar=7.2;});
+    const service=(await repository.read()).services[0],mapping=service.mappings[0];
+    const input={definitionId:mapping.definitionId,meter:{unit:'per_image',price:0.25,costPrice:0.1,maxUnits:100,estimatedUnits:1}};
+    const change=(value:Record<string,unknown>)=>({type:'pricing.update',payload:{serviceId:service.id,mappings:[value]},idempotencyKey:crypto.randomUUID()});
+    await expect(execute(platform,change({...input,priceCurrencies:{cost:'EUR'}}))).rejects.toThrow('币种无效');
+    await execute(platform,change({...input,priceCurrencies:{baseline:'CNY',cost:'USD'}}));
+    const saved=(await repository.read()).services[0].mappings[0];
+    expect(saved).toMatchObject({meter:{price:0.25,costPrice:0.72},originalPricing:{cost:{currency:'USD',amounts:{price:0.1}}}});
+    await expect(execute(platform,change({definitionId:mapping.definitionId,priceCurrencies:{cost:'USD'}}))).rejects.toThrow('完整金额');
+    expect(billingView(saved,false).originalPricing).toEqual({});
+  });
   it.each(['save.service','pricing.update'])('requires metered costs through %s without requiring token costs',async type=>{
     const store=new DemoStore(),repository=new WorkspaceRepository(store);await repository.initialize();const platform=new PlatformService(repository,store);
     await repository.transact(async tx=>{tx.state.definitions[0].kind='image';});

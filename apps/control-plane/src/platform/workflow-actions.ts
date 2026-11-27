@@ -34,6 +34,11 @@ export function prepareSettings(s:WorkspaceState,p:Record<string,unknown>){
     if(p[field]!==null&&typeof p[field]!=='string')throw new BadRequestException('default pool must be an identifier or null');
     candidate[field]=p[field]?pick(s.pools,p[field],'pool').id:null;
   }
+  if('yuanPerDollar'in p){
+    const rate=p.yuanPerDollar;
+    if(rate!==null&&(typeof rate!=='number'||!Number.isFinite(rate)||rate<0.000001||rate>10000||Math.abs(rate*1e6-Math.round(rate*1e6))>0.001))throw new BadRequestException('美元结算汇率须大于 0，最多六位小数，且不超过 10000。');
+    candidate.yuanPerDollar=rate;
+  }
   if('limits'in p){if(!p.limits||typeof p.limits!=='object'||Array.isArray(p.limits))throw new BadRequestException('usage limits are required');candidate.limits=limits(p.limits);}
   return candidate;
 }

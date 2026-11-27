@@ -1,6 +1,6 @@
 import {isPermanentQuota} from '@ai-gateway/contracts';
 import { Children, useEffect, useLayoutEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
-import type { PlatformSnapshot,PersonSummary } from '@ai-gateway/contracts';
+import type { PlatformCommand,PlatformSnapshot,PersonSummary } from '@ai-gateway/contracts';
 import {ApiError} from './client';
 import {DateField} from './date-field';
 import {PasswordInput} from './password-field';
@@ -8,20 +8,30 @@ import {PersonPicker,type PersonSource} from './PersonPicker';
 
 export interface RelatedResource {kind:'definition'|'service'|'pool'|'plan'|'organization'|'member'|'upstreamCredential';label:string;definitionId?:string}
 
+type FieldOption={value:string;label:string;detail?:string};
 export interface FieldSpec {
   key:string;label:string;type?:'choice'|'text'|'number'|'date'|'datetime'|'select'|'multiple'|'person'|'textarea'|'password'|'import'|'file';required?:boolean;help?:string;
   person?:PersonSource&{multiple?:boolean;initialPeople?:PersonSummary[]};
+  suffix?:string;
   accept?:string;maxBytes?:number;onFile?:(file:File|null)=>void;
-  options?:{value:string;label:string}[];show?:(values:FormValues)=>boolean;
-  optionsWhen?:(values:FormValues)=>{value:string;label:string}[];
+  options?:FieldOption[];show?:(values:FormValues)=>boolean;
+  optionsWhen?:(values:FormValues)=>FieldOption[];
   onChange?:(value:string|string[],values:FormValues)=>FormValues;
   step?:string;
+  min?:number;
+  max?:number;
   requiredWhen?:(values:FormValues)=>boolean;
+  block?:string;
   group?:string;
+  section?:{id:string;title:string;context?:EditorContent;groupContext?:(group:string,values:FormValues,apply:(patch:FormValues)=>void)=>ReactNode};
+  labelWhen?:(values:FormValues)=>string;
+  suffixWhen?:(values:FormValues)=>string;
+  emptyOptionsLabel?:string;
   create?:RelatedResource;
 }
 export type FormValues=Record<string,string|string[]>;
-export interface Editor {title:string;description?:string;context?:(values:FormValues)=>ReactNode;danger?:boolean;fields:FieldSpec[];initial:FormValues;submit:(values:FormValues)=>Promise<boolean>;commandType?:string;getResult?:()=>unknown;rebuild?:(data:PlatformSnapshot)=>Editor;submitLabel?:string}
+type EditorContent=(values:FormValues,apply:(patch:FormValues)=>void)=>ReactNode;
+export interface Editor {title:string;description?:string;context?:(values:FormValues)=>ReactNode;danger?:boolean;fields:FieldSpec[];initial:FormValues;submit:(values:FormValues,prepared?:PlatformCommand)=>Promise<boolean>;review?:(values:FormValues)=>PlatformCommand;validateConnection?:(values:FormValues)=>void;commandType?:string;getResult?:()=>unknown;rebuild?:(data:PlatformSnapshot)=>Editor;submitLabel?:string}
 export interface ProcessStep {label:string;detail?:string;state:'done'|'current'|'waiting'|'error'|'stopped'}
 export function ProcessPath({label,steps}:{label:string;steps:ProcessStep[]}){
   return <ol className="process-path" aria-label={label}>{steps.map((step,i)=><li key={i} data-state={step.state} aria-current={step.state==='current'||step.state==='error'?'step':undefined}><span className="process-mark" aria-hidden="true">{step.state==='done'?'✓':step.state==='error'?'!':step.state==='stopped'?'−':i+1}</span><div><strong>{step.label}</strong>{step.detail&&<small>{step.detail}</small>}</div></li>)}</ol>;
@@ -65,27 +75,48 @@ export function EditorDialog({editor,onClose,onCreate,returnTo}:{editor:Editor;o
       setDenied(error instanceof ApiError&&error.status===403);
     }finally{setBusy(false);}
   }
-  const visible=editor.fields.filter(field=>!field.show||field.show(values)),groups=[...new Set(visible.map(f=>f.group).filter((value):value is string=>!!value))];
-  const field=(spec:FieldSpec)=><div key={spec.key} className={['textarea','import','multiple','person'].includes(spec.type??'')?'wide-field':undefined}><Field spec={{...spec,options:spec.optionsWhen?.(values)??spec.options,required:spec.required||spec.requiredWhen?.(values)}} value={values[spec.key]??(spec.type==='multiple'?[]:'')} onChange={value=>setValues(previous=>({...previous,...spec.onChange?.(value,previous),[spec.key]:value}))}/>{spec.create&&onCreate&&<button className="link-button field-create" type="button" disabled={busy} onClick={()=>onCreate(spec,values)}>{spec.create.label}</button>}</div>;
-  return <Modal title={editor.title} onClose={()=>{if(!busy)onClose();}} footer={denied?<button className="primary" type="button" onClick={()=>onClose()}>{returnTo?'返回上一步':'关闭并返回'}</button>:<><button className="ghost" type="button" disabled={busy} onClick={()=>onClose()}>{returnTo?'返回上一步':'取消'}</button><button className={editor.danger?'danger-button':'primary'} disabled={busy} type="submit" form={formId}>{busy?'处理中…':editor.submitLabel??'继续'}</button></>}><form id={formId} onSubmit={event=>void save(event)}>
+  const visible=editor.fields.filter(field=>!field.show||field.show(values));
+  const field=(spec:FieldSpec)=><div key={spec.key} className={['textarea','import','multiple','person'].includes(spec.type??'')?'wide-field':undefined}>
+    <Field spec={{...spec,options:spec.optionsWhen?.(values)??spec.options,required:spec.required||spec.requiredWhen?.(values)}} value={values[spec.key]??(spec.type==='multiple'?[]:'')} onChange={value=>setValues(previous=>({...previous,...spec.onChange?.(value,previous),[spec.key]:value}))}/>
+    {spec.create&&onCreate&&<button className="link-button field-create" type="button" disabled={busy} onClick={()=>onCreate(spec,values)}>{spec.create.label}</button>}
+  </div>;
+  const groupNames=(specs:FieldSpec[])=>[...new Set(specs.flatMap(spec=>spec.group?[spec.group]:[]))];
+  const commonFields=visible.filter(spec=>!spec.section);
+  const standalone=commonFields.filter(spec=>!spec.group);
+  const blocks=[...new Set(standalone.flatMap(spec=>spec.block?[spec.block]:[]))];
+  function openInvalidSection(event:FormEvent<HTMLFormElement>){
+    if(!(event.target instanceof HTMLElement))return;
+    let section=event.target.closest('details');
+    while(section&&event.currentTarget.contains(section)){
+      section.open=true;
+      section=section.parentElement?.closest('details')??null;
+    }
+  }
+  return <Modal title={editor.title} onClose={()=>{if(!busy)onClose();}} footer={denied?<button className="primary" type="button" onClick={()=>onClose()}>{returnTo?'返回上一步':'关闭并返回'}</button>:<><button className="ghost" type="button" disabled={busy} onClick={()=>onClose()}>{returnTo?'返回上一步':'取消'}</button><button className={editor.danger?'danger-button':'primary'} disabled={busy} type="submit" form={formId}>{busy?'处理中…':editor.submitLabel??'继续'}</button></>}><form id={formId} onSubmit={event=>void save(event)} onInvalidCapture={openInvalidSection}>
     {returnTo&&<p className="notice">完成后返回“{returnTo}”，此前填写的内容已保留。</p>}{editor.description&&<p className="secondary">{editor.description}</p>}
-    {editor.context?.(values)}<fieldset className="editor-fields" disabled={busy}><div className="form-grid">{visible.filter(f=>!f.group).map(field)}</div>{groups.map(group=><details className="disclosure" key={group} open={!!error||visible.some(f=>f.group===group&&(f.required||f.requiredWhen?.(values)||f.key.endsWith(':mode')&&values[f.key]!=='inherit'))||undefined}><summary>{group}</summary><div className="form-grid">{visible.filter(f=>f.group===group).map(field)}</div></details>)}</fieldset>
+    {editor.context?.(values)}<fieldset className="editor-fields" disabled={busy}>
+      <div className="form-grid">{standalone.filter(spec=>!spec.block).map(field)}</div>
+      {blocks.map(title=><section className="editor-block" key={title} aria-label={title}><h3>{title}</h3><div className="form-grid">{standalone.filter(spec=>spec.block===title).map(field)}</div></section>)}
+      {groupNames(commonFields).map(group=><details className="disclosure" key={group} open={!!error||commonFields.some(f=>f.group===group&&(f.required||f.requiredWhen?.(values)||f.key.endsWith(':mode')&&values[f.key]!=='inherit'))||undefined}><summary>{group}</summary><div className="form-grid">{commonFields.filter(f=>f.group===group).map(field)}</div></details>)}
+    </fieldset>
     {error&&<div className="notice danger" role="alert">{error}</div>}{denied&&<p className="secondary">已填写内容保留在当前窗口，返回后不会提交这次操作。</p>}
   </form></Modal>;
 }
 export function Field({spec,value,onChange}:{spec:FieldSpec;value:string|string[];onChange:(value:string|string[])=>void}){
   const id=useId(),labelId=`${id}-label`,helpId=spec.help?`${id}-help`:undefined,[fileError,setFileError]=useState(''),common={id,required:spec.required,'aria-describedby':helpId};
   const multiple=Array.isArray(value)?value:[];
+  const ordinaryInput=<input {...common} aria-describedby={[helpId,spec.suffix?`${id}-suffix`:undefined].filter(Boolean).join(' ')||undefined}
+    type={spec.type??'text'} step={spec.type==='number'?spec.step??'0.000001':undefined} min={spec.min} max={spec.max} value={String(value)} onChange={event=>onChange(event.target.value)}/>;
   return <div className={`form-field ${['textarea','import','multiple','person'].includes(spec.type??'')?'wide':''}`}>
     {spec.type==='choice'?<span id={labelId}>{spec.label}{spec.required&&' *'}</span>:spec.type==='multiple'?<label id={labelId} htmlFor={id} className="field-label">{spec.label}{spec.required&&<span className="required"> *</span>}</label>:<label htmlFor={id}>{spec.label}{spec.required&&<span className="required"> *</span>}</label>}
-    {spec.type==='person'?<PersonPicker id={id} label={`选择${spec.label}`} value={spec.person?.multiple?multiple:typeof value==='string'&&value?[value]:[]} multiple={spec.person?.multiple} required={spec.required} source={{scope:spec.person?.scope??'directory',projectId:spec.person?.projectId,excludeIds:spec.person?.excludeIds}} initialPeople={spec.person?.initialPeople} onChange={ids=>onChange(spec.person?.multiple?ids:ids[0]??'')}/>:spec.type==='choice'?<div role="radiogroup" aria-labelledby={labelId} aria-describedby={helpId}>{spec.options?.map(option=><label className="plan-choice" key={option.value}><input type="radio" name={id} required={spec.required} checked={value===option.value} value={option.value} onChange={()=>onChange(option.value)}/><span>{option.label}</span></label>)}</div>:spec.type==='multiple'?<MultiSelect id={id} labelId={labelId} helpId={helpId} options={spec.options??[]} value={multiple} onChange={onChange} required={spec.required}/>:spec.type==='select'?<select id={id} required={spec.required} aria-describedby={helpId} value={String(value)} onChange={event=>onChange(event.target.value)}>
+    {spec.type==='person'?<PersonPicker id={id} label={`选择${spec.label}`} value={spec.person?.multiple?multiple:typeof value==='string'&&value?[value]:[]} multiple={spec.person?.multiple} required={spec.required} source={{scope:spec.person?.scope??'directory',projectId:spec.person?.projectId,excludeIds:spec.person?.excludeIds}} initialPeople={spec.person?.initialPeople} onChange={ids=>onChange(spec.person?.multiple?ids:ids[0]??'')}/>:spec.type==='choice'?<div role="radiogroup" aria-labelledby={labelId} aria-describedby={helpId}>{spec.options?.map(option=><label className={`plan-choice${option.detail&&value===option.value?' selected':''}`} key={option.value}><input type="radio" name={id} required={spec.required} checked={value===option.value} value={option.value} onChange={()=>onChange(option.value)}/><span>{option.detail?<><strong>{option.label}</strong><small className="cell-help">{option.detail}</small></>:option.label}</span></label>)}</div>:spec.type==='multiple'?<MultiSelect id={id} labelId={labelId} helpId={helpId} options={spec.options??[]} value={multiple} onChange={onChange} required={spec.required} emptyOptionsLabel={spec.emptyOptionsLabel}/>:spec.type==='select'?<select id={id} required={spec.required} aria-describedby={helpId} value={String(value)} onChange={event=>onChange(event.target.value)}>
       {!spec.options?.some(option=>option.value==='')&&<option value="">请选择</option>}{spec.options?.map(option=><option key={option.value} value={option.value}>{option.label}</option>)}
-    </select>:spec.type==='file'?<><input {...common} type="file" accept={spec.accept} onChange={event=>{const file=event.target.files?.[0]??null;setFileError('');if(file&&spec.maxBytes&&file.size>spec.maxBytes){setFileError(`文件最多 ${Math.floor(spec.maxBytes/1048576)} MiB`);event.target.value='';spec.onFile?.(null);onChange('');return;}spec.onFile?.(file);onChange(file?.name??'');}}/>{fileError&&<small role="alert">{fileError}</small>}</>:spec.type==='import'?<><input type="file" aria-label="选择 CSV 或 TSV 成员文件" accept=".csv,.tsv,.txt" onChange={event=>{const file=event.target.files?.[0];if(!file)return;setFileError('');if(file.size>1048576){setFileError('文件最多 1 MiB');return;}void file.text().then(onChange).catch(()=>setFileError('读取文件失败，请使用 UTF-8 文本'));}}/><textarea {...common} rows={8} value={String(value)} onChange={event=>onChange(event.target.value)}/>{fileError&&<small role="alert">{fileError}</small>}</>:spec.type==='textarea'?<textarea {...common} rows={3} value={String(value)} onChange={event=>onChange(event.target.value)}/>:spec.type==='password'?<PasswordInput id={id} value={String(value)} required={spec.required} describedBy={helpId} autoComplete="new-password" onChange={value=>onChange(value)}/>:spec.type==='date'||spec.type==='datetime'?<DateField id={id} helpId={helpId} value={String(value)} mode={spec.type} required={spec.required} onChange={value=>onChange(value)}/>:<input {...common} type={spec.type??'text'} step={spec.type==='number'?spec.step??'0.000001':undefined} value={String(value)} onChange={event=>onChange(event.target.value)}/>}
+    </select>:spec.type==='file'?<><input {...common} type="file" accept={spec.accept} onChange={event=>{const file=event.target.files?.[0]??null;setFileError('');if(file&&spec.maxBytes&&file.size>spec.maxBytes){setFileError(`文件最多 ${Math.floor(spec.maxBytes/1048576)} MiB`);event.target.value='';spec.onFile?.(null);onChange('');return;}spec.onFile?.(file);onChange(file?.name??'');}}/>{fileError&&<small role="alert">{fileError}</small>}</>:spec.type==='import'?<><input type="file" aria-label="选择 CSV 或 TSV 成员文件" accept=".csv,.tsv,.txt" onChange={event=>{const file=event.target.files?.[0];if(!file)return;setFileError('');if(file.size>1048576){setFileError('文件最多 1 MiB');return;}void file.text().then(onChange).catch(()=>setFileError('读取文件失败，请使用 UTF-8 文本'));}}/><textarea {...common} rows={8} value={String(value)} onChange={event=>onChange(event.target.value)}/>{fileError&&<small role="alert">{fileError}</small>}</>:spec.type==='textarea'?<textarea {...common} rows={3} value={String(value)} onChange={event=>onChange(event.target.value)}/>:spec.type==='password'?<PasswordInput id={id} value={String(value)} required={spec.required} describedBy={helpId} autoComplete="new-password" onChange={value=>onChange(value)}/>:spec.type==='date'||spec.type==='datetime'?<DateField id={id} helpId={helpId} value={String(value)} mode={spec.type} required={spec.required} onChange={value=>onChange(value)}/>:spec.suffix?<div className="field-affix">{ordinaryInput}<span id={`${id}-suffix`}>{spec.suffix}</span></div>:ordinaryInput}
     {spec.help&&<small id={helpId}>{spec.help}</small>}
   </div>;
 }
-function MultiSelect({id,labelId,helpId,options,value,onChange,required}:{
-  id:string;labelId:string;helpId?:string;options:{value:string;label:string}[];value:string[];onChange:(value:string[])=>void;required?:boolean;
+function MultiSelect({id,labelId,helpId,options,value,onChange,required,emptyOptionsLabel}:{
+  id:string;labelId:string;helpId?:string;options:{value:string;label:string}[];value:string[];onChange:(value:string[])=>void;required?:boolean;emptyOptionsLabel?:string;
 }){
   const [open,setOpen]=useState(false),[query,setQuery]=useState(''),[active,setActive]=useState(-1),[dropUp,setDropUp]=useState(false),[listMax,setListMax]=useState(232);
   const rootRef=useRef<HTMLDivElement>(null),triggerRef=useRef<HTMLButtonElement>(null),searchRef=useRef<HTMLInputElement>(null),listRef=useRef<HTMLDivElement>(null),valueRef=useRef(value);
@@ -111,12 +142,13 @@ function MultiSelect({id,labelId,helpId,options,value,onChange,required}:{
   function keyDown(event:ReactKeyboardEvent){
     if(!open){if(event.key==='ArrowDown'||event.key==='ArrowUp'){event.preventDefault();openList();}return;}
     if(event.key==='Escape'){event.preventDefault();event.stopPropagation();close(true);return;}
+    if(event.target!==searchRef.current&&event.target!==listRef.current)return;
     if(event.key==='ArrowDown'||event.key==='ArrowUp'){event.preventDefault();setActive(current=>filtered.length?(event.key==='ArrowDown'?(current+1)%filtered.length:(current<=0?filtered.length-1:current-1)):-1);return;}
     if((event.key==='Enter'||event.key===' ')&&!(event.target instanceof HTMLInputElement&&event.key===' ')){const option=filtered[active];if(option){event.preventDefault();toggle(option.value);}}
   }
   return <div className="multi-select" ref={rootRef} onKeyDown={keyDown}>
     <button type="button" id={id} ref={triggerRef} className="multi-select-trigger" aria-haspopup="listbox" aria-expanded={open} aria-controls={listId} aria-labelledby={`${labelId} ${summaryId}`} aria-describedby={helpId} onClick={openList}>
-      <span className="multi-select-value" aria-hidden="true">{selectedOptions.length?<>{selectedOptions.slice(0,2).map(option=><span className="multi-select-chip" key={option.value}>{option.label}</span>)}{selectedOptions.length>2&&<span className="multi-select-chip multi-select-more">+{selectedOptions.length-2}</span>}</>:<span className="multi-select-placeholder">请选择</span>}</span>
+      <span className="multi-select-value" aria-hidden="true">{selectedOptions.length?<>{selectedOptions.slice(0,2).map(option=><span className="multi-select-chip" key={option.value}>{option.label}</span>)}{selectedOptions.length>2&&<span className="multi-select-chip multi-select-more">+{selectedOptions.length-2}</span>}</>:<span className="multi-select-placeholder">{!options.length&&emptyOptionsLabel?emptyOptionsLabel:'请选择'}</span>}</span>
       <span id={summaryId} className="sr-only" aria-live="polite">{selectedOptions.length?`已选 ${selectedOptions.length} 项`:'未选择'}</span>
       <span className="multi-select-caret" aria-hidden="true"/>
     </button>
@@ -125,7 +157,7 @@ function MultiSelect({id,labelId,helpId,options,value,onChange,required}:{
       {withSearch&&<input ref={searchRef} className="multi-select-search" type="search" value={query} placeholder="搜索选项" aria-label="搜索选项" role="combobox" aria-autocomplete="list" aria-expanded={true} aria-controls={listId} aria-activedescendant={active>=0?optionId(active):undefined} onChange={event=>setQuery(event.target.value)}/>}
       <div ref={listRef} id={listId} className="multi-select-list" style={{maxHeight:listMax}} role="listbox" aria-multiselectable="true" aria-labelledby={labelId} aria-required={required||undefined} aria-activedescendant={active>=0?optionId(active):undefined} tabIndex={withSearch?-1:0}>
         {filtered.map((option,index)=>{const checked=selected.has(option.value);return <div key={option.value} id={optionId(index)} role="option" aria-selected={checked} className={`multi-select-option ${checked?'selected':''} ${index===active?'active':''}`} onMouseDown={event=>event.preventDefault()} onClick={()=>toggle(option.value)}><span className="multi-select-check" aria-hidden="true"/><span>{option.label}</span></div>;})}
-        {!filtered.length&&<div className="multi-select-empty" role="status">{options.length?'没有匹配的选项':'暂无可选项'}</div>}
+        {!filtered.length&&<div className="multi-select-empty" role="status">{options.length?'没有匹配的选项':emptyOptionsLabel??'暂无可选项'}</div>}
       </div>
       <div className="multi-select-footer"><span>已选 {selectedOptions.length} 项</span>{options.length>0&&<div><button type="button" className="multi-select-action" onMouseDown={event=>event.preventDefault()} disabled={!filtered.length||allFilteredSelected} onClick={()=>commit([...new Set([...valueRef.current,...filtered.map(option=>option.value)])])}>{query.trim()?'全选结果':'全选'}</button><button type="button" className="multi-select-action" disabled={!selectedOptions.length} onMouseDown={event=>event.preventDefault()} onClick={()=>commit([])}>清空</button></div>}</div>
     </div>}

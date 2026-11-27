@@ -1,9 +1,12 @@
-import {useState} from 'react';
+import {useId,useState} from 'react';
 import {api} from './client';
 import {hasPermission} from '@ai-gateway/contracts';
 import {MODEL_KINDS,BUILTIN_PROVIDERS,modelProviders,type ModelKind,type ModelProvider,type ModelService,type PlatformSnapshot,type PublicUpstreamCredential} from '@ai-gateway/contracts';
+import {OFFICIAL_MODEL_PRESETS,officialModelPresetId} from '@ai-gateway/contracts';
+import {modelLinkedToProvider} from './editors';
 import {Panel,Table,Status,date} from './components';
-import {markTint,providerHost,providerMark} from './provider-mark';
+import {providerHost} from './provider-mark';
+import {ProviderCardIdentity} from './ProviderCardIdentity';
 import {CapabilityMatrix,type CapabilityState} from './model-surface';
 import type {PageProps} from './WorkspacePages';
 
@@ -33,18 +36,6 @@ function showCredentialUsage(detail:Props['detail'],id:string){
     .catch(cause=>detail('上游凭据使用记录',<p className="notice danger" role="alert">{cause instanceof Error?cause.message:'使用记录读取失败'}</p>));
 }
 
-function providerIdentity(provider:ModelProvider){
-  const mark=providerMark(provider.id,provider.name);
-  return <span className="provider-cell-name">
-    <span className="provider-mark" style={{background:markTint(mark.color),color:mark.color}} aria-hidden="true">{mark.label}</span>
-    <span><b>{provider.name}</b><small className="cell-help">{provider.description}</small><small className="cell-help">{isBuiltin(provider.id)?'内置模板':'自定义供应商'}</small></span>
-  </span>;
-}
-
-function kindTags(kinds:ModelKind[]){
-  return <span className="provider-kinds">{kinds.slice(0,3).map(kind=><span className="tag" key={kind}>{MODEL_KINDS[kind]}</span>)}{kinds.length>3&&<span className="tag">+{kinds.length-3}</span>}</span>;
-}
-
 export function Providers({data:d,edit,setPage,detail,targetId}:Props){
   const [query,setQuery]=useState(''),[connection,setConnection]=useState(''),[kind,setKind]=useState('');
   const writable=hasPermission(d.actor,'models.write'),credentialRead=hasPermission(d.actor,'credentials.read'),credentialWrite=hasPermission(d.actor,'credentials.write');
@@ -59,48 +50,43 @@ function ProviderList({data:d,providers,staleId,query,setQuery,connection,setCon
   data:PlatformSnapshot;providers:ModelProvider[];staleId:string|null;query:string;setQuery:(value:string)=>void;connection:string;setConnection:(value:string)=>void;kind:string;setKind:(value:string)=>void;
   writable:boolean;credentialRead:boolean;credentialWrite:boolean;edit:Props['edit'];setPage:Props['setPage'];detail:Props['detail'];
 }){
-  const connectedCount=providers.filter(provider=>servicesOf(d,provider.id).length>0).length;
+  const directoryId=useId();
+  const entries=providers.map(provider=>({provider,services:servicesOf(d,provider.id)}));
+  const connectedCount=entries.filter(({services})=>services.length>0).length;
+  const builtinCount=providers.filter(provider=>isBuiltin(provider.id)).length;
+  const customCount=providers.length-builtinCount;
   const pendingVerify=d.services.filter(service=>service.active&&service.verification!=='passed').length;
-  const filtered=providers.filter(provider=>{
-    const services=servicesOf(d,provider.id),search=query.trim().toLocaleLowerCase();
-    if(search&&![provider.name,provider.description,provider.baseUrl].some(value=>value?.toLocaleLowerCase().includes(search)))return false;
+  const search=query.trim().toLocaleLowerCase();
+  const filtered=entries.filter(({provider,services})=>{
+    if(search&&![provider.id,provider.name,provider.description,provider.baseUrl].some(value=>value?.toLocaleLowerCase().includes(search)))return false;
     if(kind&&!provider.kinds.includes(kind as ModelKind))return false;
     if(connection==='connected'&&!services.length)return false;
     if(connection==='idle'&&services.length)return false;
     if(connection==='disabled'&&provider.active)return false;
     return true;
-  });
-  const searching=!!(query.trim()||connection||kind),filters=[query.trim()?'搜索':'',connection?'接入状态':'',kind?'模型类型':''].filter(Boolean).length;
-  const connected=filtered.filter(provider=>provider.active&&servicesOf(d,provider.id).length>0),idleCustom=filtered.filter(provider=>provider.active&&!servicesOf(d,provider.id).length&&!isBuiltin(provider.id));
-  const idleBuiltin=filtered.filter(provider=>provider.active&&!servicesOf(d,provider.id).length&&isBuiltin(provider.id)),disabled=filtered.filter(provider=>!provider.active);
-  const mainRows=searching?filtered:[...connected,...idleCustom,...disabled];
-  const templateRows=searching?[]:idleBuiltin;
+  }).sort((a,b)=>Number(b.provider.active)-Number(a.provider.active)||Number(b.services.length>0)-Number(a.services.length>0));
+  const filters=[search,connection,kind].filter(Boolean).length;
+  const groups=[
+    {id:'builtin',title:'内置模板',count:builtinCount,items:filtered.filter(({provider})=>isBuiltin(provider.id))},
+    {id:'custom',title:'自定义供应商',count:customCount,items:filtered.filter(({provider})=>!isBuiltin(provider.id))},
+  ];
   const clear=()=>{setQuery('');setConnection('');setKind('');};
-  const row=(provider:ModelProvider)=>{
-    const services=servicesOf(d,provider.id),verified=verifiedCount(services),verifiedAt=lastVerifiedAt(services);
-    return [
-      providerIdentity(provider),
-      kindTags(provider.kinds),
-      services.length?<>{services.length} 个服务<small className="cell-help">{verified} 个已验证</small></>:<span className="quiet-state">未接入</span>,
-      verifiedAt?<>{date(verifiedAt)}<small className="cell-help">最近一次连接验证</small></>:<span className="quiet-state">—</span>,
-      provider.active?<span className="quiet-state">启用</span>:<Status value="disabled"/>,
-      <button type="button" className="link-button" onClick={()=>setPage('providers',provider.id)}>详情 ›</button>,
-    ];
-  };
-  const headers=['供应商','能力','连接','最近验证','状态','操作'];
-  const emptyState=providers.length
-    ?<div className="empty-state"><strong>没有符合条件的供应商</strong><p>已设置 {filters} 项筛选条件。可以清除筛选，或换一个接入状态与模型类型再查。</p><div className="actions"><button type="button" className="ghost" onClick={clear}>清除筛选</button></div></div>
-    :<div className="empty-state"><strong>还没有供应商</strong><p>供应商是接入服务的来源模板。可以从内置模板开始，也可以创建自定义供应商后再接入服务。</p><div className="actions"><button type="button" className="ghost" disabled={!writable} onClick={()=>edit.provider()}>创建供应商</button></div></div>;
   return <>
     {staleId&&<p className="notice warning">该供应商已不在你的权限范围或已被删除，已返回供应商列表。</p>}
     <Panel title="供应商与接入" actions={<>
       <button type="button" className="ghost" disabled={!writable} onClick={()=>edit.provider()}>创建供应商</button>
       <button type="button" className="primary" disabled={!writable} onClick={()=>edit.service()}>接入模型服务</button>
     </>}>
-      <p className="secondary">从供应商接入模型服务，再登记模型、验证连接并加入模型池。默认先看已接入的来源；尚未接入的内置模板折叠在下方。</p>
       <div className="metric-grid">
-        <article className="metric"><span>供应商</span><strong>{providers.length}</strong><small>内置 {providers.filter(provider=>isBuiltin(provider.id)).length} · 自定义 {providers.filter(provider=>!isBuiltin(provider.id)).length}</small></article>
-        <article className="metric"><span>已接通</span><strong>{connectedCount}</strong><small>至少有一个服务连接</small></article>
+        <article className="metric"><span>供应商</span><strong>{providers.length}</strong><small className="provider-directory-links">
+          {groups.map(({id,title,count})=><a className="link-button" key={id} href={`#${directoryId}-${id}`} onClick={event=>{
+            event.preventDefault();
+            const heading=document.getElementById(`${directoryId}-${id}`);
+            heading?.focus({preventScroll:true});
+            heading?.scrollIntoView({block:'start'});
+          }}>{title} {count}</a>)}
+        </small></article>
+        <article className="metric"><span>已配置连接</span><strong>{connectedCount}</strong><small>至少有一个服务连接</small></article>
         <article className="metric"><span>服务连接</span><strong>{d.services.length}</strong><small>{verifiedCount(d.services)} 个已启用且验证通过</small></article>
         <article className={`metric ${pendingVerify?'is-alert':''}`}><span>待验证服务</span><strong>{pendingVerify}</strong><small>{pendingVerify?'连接未通过或尚未验证':'当前没有待验证连接'}</small></article>
       </div>
@@ -111,17 +97,34 @@ function ProviderList({data:d,providers,staleId,query,setQuery,connection,setCon
           <label>模型类型<select value={kind} onChange={event=>setKind(event.target.value)}><option value="">全部类型</option>{Object.entries(MODEL_KINDS).map(([value,label])=><option key={value} value={value}>{label}</option>)}</select></label>
         </div>
         <div className="filter-actions">
-          <span className="filter-state" role="status">即时筛选 · 显示 {mainRows.length+templateRows.length} / {providers.length} 个供应商{filters?` · 已设置 ${filters} 项条件`:''}</span>
+          <span className="filter-state" role="status">显示 {filtered.length} / {providers.length} 个供应商{filters?` · 已设置 ${filters} 项条件`:''}</span>
           <button type="button" className="ghost" disabled={!filters} onClick={clear}>清除筛选</button>
         </div>
       </form>
-      <Table headers={headers} rows={mainRows.map(row)} empty={emptyState}/>
-      {templateRows.length>0&&<details className="disclosure">
-        <summary>尚未接入的内置模板 · {templateRows.length}</summary>
-        <p className="secondary">这些模板只是接入起点，还没有服务连接。选中后进入下一步填写服务地址与凭据。</p>
-        <Table headers={headers} rows={templateRows.map(row)}/>
-      </details>}
-      <p className="secondary">支持类型代表适配范围；具体模型与供应商能力需实际验证。接入服务时可选择或新建托管上游凭据，密钥加密保存。</p>
+      {groups.map(({id,title,items})=><section key={id} className="provider-card-section" aria-label={title}>
+        <h3 id={`${directoryId}-${id}`} tabIndex={-1}>{title}</h3>
+        {items.length>0?<div className="provider-card-grid">
+          {items.map(({provider,services})=><article key={provider.id} className="provider-card is-directory" aria-label={provider.name}>
+            <div className="provider-card-heading">
+              <ProviderCardIdentity provider={provider} caption={providerHost(provider.baseUrl)||'接入时填写服务地址'}/>
+              {!provider.active&&<Status value="disabled"/>}
+            </div>
+            <div className="provider-card-footer">
+              <span className="provider-card-connection">{services.length?`${services.length} 个服务 · ${verifiedCount(services)} 个已验证`:'未接入'}</span>
+              <div className="provider-card-actions">
+                <button type="button" className="link-button" aria-label={`${provider.name} 详情`} onClick={()=>setPage('providers',provider.id)}>详情 ›</button>
+                <button type="button" className="ghost" aria-label={`接入服务 · ${provider.name}`} disabled={!writable||!provider.active}
+                  title={!provider.active?'供应商已停用':!writable?'需要模型配置权限':undefined}
+                  onClick={()=>edit.service(undefined,undefined,provider.id)}>接入服务</button>
+              </div>
+            </div>
+          </article>)}
+        </div>:id==='custom'&&!customCount?<div className="empty-state">
+          <strong>还没有自定义供应商</strong>
+          <p>创建后可复用供应商的默认地址和接口适配器。</p>
+          {writable&&<button type="button" className="ghost" onClick={()=>edit.provider()}>创建供应商</button>}
+        </div>:<p className="secondary">没有符合当前筛选条件的供应商。</p>}
+      </section>)}
       {credentialRead&&<div className="actions">
         <button type="button" className="ghost" disabled={!credentialWrite} onClick={()=>edit.upstreamCredential()}>创建上游凭据</button>
         <button type="button" className="link-button" onClick={()=>detail('全部上游凭据',<CredentialTable data={d} items={(d.upstreamCredentials??[]).filter(item=>!item.serviceId)} writable={credentialWrite} onRotate={item=>edit.upstreamCredential(item)} detail={detail}/>)}>查看全部托管凭据 ›</button>
@@ -150,6 +153,7 @@ function ProviderDetails({provider,data:d,edit,setPage,detail}:{provider:ModelPr
         <div><dt>已验证</dt><dd>{verified}</dd></div>
         <div><dt>最近验证</dt><dd>{verifiedAt?date(verifiedAt):'未验证'}</dd></div>
       </dl>
+      <ProviderModelPresets provider={provider} data={d} edit={edit}/>
       <h3>接入类型与确认状态</h3>
       <CapabilityMatrix rows={matrix} label={`${provider.name} 接入能力`}/>
       <p className="secondary">类型来自供应商模板；只有当前有通过连接验证的同类型模型服务时，才记为已确认。矩阵不表示实时健康。</p>
@@ -184,6 +188,29 @@ function ProviderDetails({provider,data:d,edit,setPage,detail}:{provider:ModelPr
       <p className="secondary">{blockers?`当前仍有关联：${blockers}，需要先迁移或停用后才能删除。`:'删除只影响后续选择；历史调用、审计与已发布路由保留。'}</p>
     </Panel>
   </>;
+}
+
+function ProviderModelPresets({provider,data,edit}:{provider:ModelProvider;data:PlatformSnapshot;edit:Props['edit']}){
+  const presets=OFFICIAL_MODEL_PRESETS.filter(preset=>preset.providerId===provider.id);
+  if(!presets.length)return null;
+  const writable=hasPermission(data.actor,'models.write');
+  return <section aria-label="官方模型预设">
+    <h3>官方模型预设</h3>
+    <p className="secondary">登记后可编辑，再配置模型服务并验证连接。厂商新模型也可在「模型登记」中手动新增。</p>
+    <Table headers={['模型 / 官方上游标识','参考上下文','登记状态','操作']} rows={presets.map(preset=>{
+      const existing=data.definitions.find(definition=>definition.officialPresetId===officialModelPresetId(preset))
+        ??data.definitions.find(definition=>!definition.officialPresetId&&definition.modelId===preset.upstreamModel&&(definition.kind??'chat')===preset.kind);
+      return [
+        <><strong>{preset.name}</strong><small className="cell-help">{preset.upstreamModel} · {MODEL_KINDS[preset.kind]}</small></>,
+        <>{preset.contextTokens.toLocaleString('zh-CN')} Token<small className="cell-help"><a href={preset.docsUrl} target="_blank" rel="noreferrer">官方资料</a></small></>,
+        existing?<>{existing.active?'已登记':'已登记 · 停用'}<small className="cell-help">{existing.modelId}</small></>:<span className="quiet-state">未登记</span>,
+        existing?<div className="inline-actions">
+          <button type="button" className="link-button" disabled={!writable} onClick={()=>edit.definition(existing)}>编辑登记</button>
+          <button type="button" className="link-button" disabled={!writable||!existing.active||!provider.active||!provider.kinds.includes(preset.kind)||!modelLinkedToProvider(data,existing,provider.id)} onClick={()=>edit.service(undefined,existing.id,provider.id)}>接入此模型</button>
+        </div>:<button type="button" className="link-button" disabled={!writable} onClick={()=>edit.definition(undefined,preset)}>按预设登记</button>,
+      ];
+    })}/>
+  </section>;
 }
 
 function CredentialTable({data:d,items,writable,onRotate,detail}:{data:PlatformSnapshot;items:PublicUpstreamCredential[];writable:boolean;onRotate:(item:PublicUpstreamCredential)=>void;detail:Props['detail']}){

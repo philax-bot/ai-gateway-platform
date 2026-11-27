@@ -10,7 +10,7 @@ import {prepareQuotaChange} from './quota-changes';
 import {guardrailPolicy,prepareGuardrailPolicy,checkGuardrail,type SafetyQuery} from '@ai-gateway/contracts';
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, Optional, ServiceUnavailableException, UnauthorizedException } from '@nestjs/common';
 import { createHmac, randomBytes, randomUUID } from 'node:crypto';
-import type { ApplicationDetail, ApprovalDetail, AuthorizeRequest, CallErrorQuery, CallQuery, ModelRange, PlatformCommand, ProjectDetail, PurposeView, ReasonCode, ReconciliationRequest, RequestLimitDiagnostic, UsageLimits, VerificationRun, WorkspaceState } from '@ai-gateway/contracts';
+import type { ApplicationDetail, ApprovalDetail, AuthorizeRequest, CallErrorQuery, CallQuery, ModelRange, ModelService, PlatformCommand, ProjectDetail, PurposeView, ReasonCode, ReconciliationRequest, RequestLimitDiagnostic, UsageLimits, VerificationRun, WorkspaceState } from '@ai-gateway/contracts';
 import { modelProtocols,protocolUrl,estimateChatInput,isRequestReference,summarizeVerification,effectiveUsageLimits,sharedCapacityLimits } from '@ai-gateway/contracts';
 import { admissionOptionsForBatch, admissionDenialMessage } from '../store/admission';
 import { reconciliationCalculation } from '../store/accounting';
@@ -32,7 +32,10 @@ import {hasPermission,hasOperationsAccess} from '@ai-gateway/contracts';
 import { probeModelCatalog, probeProtocol, verificationMappingSnapshots, verificationPrice } from './verification';
 import {HigressProvider} from '../gateway/higress.provider';
 
+import {mappingPrices} from './model-pricing';
+
 type SafeJson=string|number|boolean|null|SafeJson[]|{[key:string]:SafeJson};
+
 const safeResult=(value:unknown):SafeJson=>Array.isArray(value)?value.map(safeResult):value&&typeof value==='object'?Object.fromEntries(Object.entries(value).filter(([key])=>!['secret','credentialSecret','password','passwordHash','keyHash','onlineSessionHash'].includes(key)).map(([key,v])=>[key,safeResult(v)])):typeof value==='string'||typeof value==='number'||typeof value==='boolean'||value===null?value:null;
 
 @Injectable()
@@ -215,23 +218,37 @@ export class PlatformService {
     authorizeCommand(s,actor,c);
     let impact:Record<string,unknown>={title:c.type,objectId:p.id??p.projectId??p.applicationId??null,amount:p.amount??null,expiresAt:p.expiresAt??null,proposed:safeResult(p),preserves:['历史调用和审计','现有批次金额和到期时间']};
     if(c.type==='save.definition'&&p.billingMultiplier!==undefined){const before=s.definitions.find(d=>d.id===p.id);impact.billingChange={name:p.name,before:before?.billingMultiplier??1,after:p.billingMultiplier};}
-    if(c.type==='save.service'&&Array.isArray(p.mappings)){
-      const existing=s.services.find(service=>service.id===p.id);
-      const nextEndpoint=serviceBaseUrl(p.baseUrl);
+    if((c.type==='save.service'||c.type==='pricing.update')&&Array.isArray(p.mappings)){
+      const existing=s.services.find(service=>service.id===(c.type==='pricing.update'?p.serviceId:p.id));
+      const nextEndpoint=c.type==='save.service'?serviceBaseUrl(p.baseUrl):existing?.baseUrl;
       const providerId=String(p.providerId??existing?.providerId??'openai-compatible');
-      const {label:credential}=prepareServiceCredentialBinding(s,p,existing,providerId);
+      const credential=c.type==='save.service'?prepareServiceCredentialBinding(s,p,existing,providerId).label:null;
       if(existing&&nextEndpoint!==existing.baseUrl){
         impact.endpointChange={before:existing.baseUrl,after:nextEndpoint,credential,
           sendsCredential:credential?`变更后，服务调用和连接验收将使用「${credential}」向新地址发送鉴权信息，服务需要重新验证`:'变更后，服务调用不会向新地址发送上游凭据，服务需要重新验证',
           requires:'credentials.write',audited:'会单独记录“记录上游地址变更”审计事件'};
       }
-      const rates=(value:{inputPrice?:unknown;outputPrice?:unknown;cachedInputPrice?:unknown;meter?:{price:number;unit:string}}|null|undefined)=>value?.meter?`${value.meter.price} 元 / ${{per_request:'次',per_image:'张',per_second:'秒',per_1000_characters:'千字符'}[value.meter.unit]??value.meter.unit}`:value?[value.inputPrice,value.outputPrice,value.cachedInputPrice].map(price=>price===null||price===undefined?'未知':String(price)).join(' / '):'未知';
+      const rates=(value:{inputPrice?:unknown;outputPrice?:unknown;cachedInputPrice?:unknown;meter?:{price:number;unit:string}}|null|undefined,currency='CNY')=>
+        value?.meter?`${value.meter.price} ${currency} / ${{per_request:'次',per_image:'张',per_second:'秒',per_1000_characters:'千字符'}[value.meter.unit]??value.meter.unit}`:
+        value?`${[value.inputPrice,value.outputPrice,value.cachedInputPrice].map(price=>price==null?'未知':String(price)).join(' / ')} ${currency} / 百万 Token`:'未知';
       impact.servicePricing=p.mappings.map((value:unknown)=>{
         if(!value||typeof value!=='object'||Array.isArray(value))throw new BadRequestException('invalid model mapping');
         const raw=value as Record<string,unknown>;
         const before=existing?.mappings.find(mapping=>mapping.definitionId===raw.definitionId),definition=s.definitions.find(d=>d.id===raw.definitionId),multiplier=definition?.billingMultiplier??1;
-        const afterCost=raw.costPrice===undefined?before?.costPrice:raw.costPrice;
-        return {name:definition?.name??raw.definitionId,multiplier,beforeBase:rates(before),afterBase:rates(raw),beforeCost:rates(before?.meter?before.meter.costPrice==null?null:{meter:{...before.meter,price:before.meter.costPrice}}:before?.costPrice),afterCost:rates(raw.meter?(raw.meter as {costPrice?:number}).costPrice==null?null:{meter:{...(raw.meter as {unit:string;price:number}),price:(raw.meter as {costPrice:number}).costPrice}}:afterCost as Record<string,unknown>|null),effective:raw.meter?rates({meter:{...(raw.meter as {unit:string;price:number}),price:(raw.meter as {price:number}).price*multiplier}}):rates(Object.fromEntries(['inputPrice','outputPrice','cachedInputPrice'].map(key=>[key,typeof raw[key]==='number'?Number(raw[key])*multiplier:null])))};
+        const after=(raw.priceCurrencies!==undefined||before?.originalPricing)&&definition?mappingPrices(raw,before,definition.kind??'chat',s.settings.yuanPerDollar):
+          {...before,...Object.fromEntries(Object.entries(raw).filter(([key,value])=>key!=='originalPricing'&&value!==undefined))} as Partial<ModelService['mappings'][number]>;
+        function describe(mapping:Partial<ModelService['mappings'][number]>|undefined,target:'baseline'|'cost'){
+          const original=mapping?.originalPricing?.[target];
+          const normalized=target==='baseline'?rates(mapping):rates(mapping?.meter?
+            mapping.meter.costPrice==null?null:{meter:{...mapping.meter,price:mapping.meter.costPrice}}:mapping?.costPrice);
+          if(!original)return normalized;
+          const native='price'in original.amounts?mapping?.meter&&{meter:{...mapping.meter,price:original.amounts.price}}:original.amounts;
+          return `${rates(native,'USD')}（按 ${original.yuanPerDollar} 折合 ${normalized}）`;
+        }
+        const effective=after.meter?rates({meter:{...after.meter,price:after.meter.price*multiplier}}):
+          rates(Object.fromEntries(['inputPrice','outputPrice','cachedInputPrice'].map(key=>[key,typeof after[key as 'inputPrice']==='number'?Number(after[key as 'inputPrice'])*multiplier:null])));
+        return {definitionId:raw.definitionId,upstreamModel:raw.upstreamModel??before?.upstreamModel,name:definition?.name??raw.definitionId,
+          multiplier,beforeBase:describe(before,'baseline'),afterBase:describe(after,'baseline'),beforeCost:hasPermission(actor,'costs.read')?describe(before,'cost'):'无查看权限',afterCost:hasPermission(actor,'costs.read')?describe(after,'cost'):'无查看权限',effective};
       });
     }
     if(['project.reclaim','project.return','project.extend','application.reclaim','application.extend'].includes(c.type)){const view=await this.repository.view();impact.quotaChange=prepareQuotaChange(s,actor,c.type,p,view.batches,view.budgets);impact.preserves=['历史授额与消费','已准入请求继续按原批次结算'];}
@@ -241,6 +258,7 @@ export class PlatformService {
       const after=prepareSettings(s,p),changes:{label:string;before:string;after:string}[]=[];
       const pool=(id:string|null)=>id?s.pools.find(pool=>pool.id===id)?.name??'历史模型池':'未设置';
       const describe=(value:UsageLimits)=>value.mode==='none'?'本级不额外限制':value.mode==='inherit'?'继承默认保护':[['每分钟请求',value.rpm],['每分钟 Token',value.tpm],['并发',value.concurrency],['单次输出',value.maxOutputTokens]].filter(([,value])=>value!==undefined).map(([label,value])=>`${label} ${value}`).join(' · ')||'未设置数值';
+      if('yuanPerDollar'in p)changes.push({label:'美元结算汇率（人民币元 / USD）',before:String(s.settings.yuanPerDollar??'未设置'),after:String(after.yuanPerDollar??'未设置')});
       if('name'in p)changes.push({label:'企业显示名称',before:s.settings.name,after:after.name});
       for(const [field,label]of [['personalDefaultPoolId','新个人方案默认池'],['projectDefaultPoolId','新项目默认池']]as const)if(field in p)changes.push({label,before:pool(s.settings[field]),after:pool(after[field])});
       if('limits'in p)changes.push({label:'默认使用保护',before:describe(s.settings.limits),after:describe(after.limits)});

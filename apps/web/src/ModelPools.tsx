@@ -6,6 +6,7 @@ import {Field,Panel,Status,Table,date,type FormValues} from './components';
 import {entryReadiness} from './model-readiness';
 import {CapacityMeter} from './model-surface';
 import {RoutingDecisionView} from './RoutingDecision';
+import {routingGuide} from './routing-strategy-guide';
 import {providerMark,markTint} from './provider-mark';
 import type {PageProps} from './WorkspacePages';
 
@@ -75,7 +76,7 @@ function PoolList({data:d,edit,setPage,capacity,capacityError,staleId}:{data:Pla
         ];
       })} empty={<div className="empty-state"><strong>还没有模型池</strong><p>创建模型池并选择已接入的模型服务，再开放模型。一个服务只归属一个池。</p><div className="actions"><button type="button" className="ghost" disabled={!writable} onClick={()=>edit.pool()}>创建模型池</button></div></div>}/>
       <p className="secondary">可用数按模型去重，只表示配置就绪，不代表当前用户已获授权、拥有额度或上游实时健康。开放范围变更需预览关联影响，资金不会随模型变化转移。</p>
-      <div className="actions"><button type="button" className="ghost" onClick={()=>setPage('models')}>管理模型服务</button><button type="button" className="ghost" onClick={()=>setPage('catalog')}>查看模型目录</button><button type="button" className="ghost" onClick={()=>setPage('capacity')}>容量与保护</button></div>
+      <div className="actions"><button type="button" className="ghost" onClick={()=>setPage('models')}>管理模型服务</button><button type="button" className="ghost" onClick={()=>setPage('catalog')}>查看模型登记</button><button type="button" className="ghost" onClick={()=>setPage('capacity')}>容量与保护</button></div>
     </Panel>
   </>;
 }
@@ -142,10 +143,16 @@ function PoolDetails({pool,data:d,edit,setPage,capacity,capacityError}:{pool:Mod
       <button type="button" className="link-button" onClick={()=>setPage('capacity')}>前往容量与保护 ›</button>
       <h3>路由解释与试算</h3>
       <p className="secondary">读取当前流量快照，给出候选排序、跳过原因与容量快照；不改变配置、不预占额度、不调用上游。</p>
+      <details className="disclosure"><summary>路由策略说明</summary>
+        <dl className="detail-list">{Object.entries(routingGuide).map(([id,guide])=><div key={id}>
+          <dt>{ROUTING_STRATEGIES[id as keyof typeof ROUTING_STRATEGIES]}</dt>
+          <dd>{guide.rule}<small className="cell-help">{guide.scenario}</small></dd>
+        </div>)}</dl>
+      </details>
       <form className="call-filter-form" onSubmit={event=>void simulate(event)}>
         <div className="filter-primary">
           <Field spec={{key:'trial-model',label:'试算模型',type:'select',required:true,options:models.map(model=>({value:model.modelId,label:model.name}))}} value={modelId} onChange={value=>setField('modelId',value)}/>
-          <Field spec={{key:'trial-strategy',label:'拟议策略',type:'select',required:true,options:Object.entries(ROUTING_STRATEGIES).map(([value,label])=>({value,label}))}} value={String(trial.strategy)} onChange={value=>setField('strategy',value)}/>
+          <Field spec={{key:'trial-strategy',label:'拟议策略',type:'select',required:true,options:Object.entries(ROUTING_STRATEGIES).map(([value,label])=>({value,label})),help:routingGuide[trial.strategy as keyof typeof routingGuide]?.summary}} value={String(trial.strategy)} onChange={value=>setField('strategy',value)}/>
           <Field spec={{key:'trial-request',label:'请求编号',required:true,help:'相同编号与快照产生相同分流序值。'}} value={String(trial.requestId)} onChange={value=>setField('requestId',value)}/>
           <Field spec={{key:'trial-input',label:'预估输入 Token',type:'number'}} value={String(trial.input)} onChange={value=>setField('input',value)}/>
           <Field spec={{key:'trial-output',label:'输出上限 Token（可选）',type:'number',help:'留空采用模型与入口保护上限。'}} value={String(trial.output)} onChange={value=>setField('output',value)}/>

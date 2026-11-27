@@ -12,6 +12,8 @@ export * from './monitoring.js';
 export * from './capacity.js';
 export * from './gateway-trace.js';
 export * from './model-kinds.js';
+export * from './official-model-presets.js';
+export * from './model-reference-price.js';
 export * from './permissions.js';
 export * from './media.js';
 export * from './retention.js';

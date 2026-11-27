@@ -1,22 +1,17 @@
 import {useId,useState} from 'react';
 import {BUILTIN_PROVIDERS,modelProviders,type ModelProvider,type PlatformSnapshot} from '@ai-gateway/contracts';
 import {Modal} from './components';
-import {markTint,providerHost,providerMark} from './provider-mark';
+import {providerHost} from './provider-mark';
+import {ProviderCardIdentity} from './ProviderCardIdentity';
 
-/* First step of "接入模型服务": pick the provider template, then continue into
-   that provider's service form. Card picking is a selection mode; provider and
-   credential management stay in their own tables. */
+/* The picker is the first step of service onboarding. */
 const COMPATIBLE_ID='openai-compatible';
 const BUILTIN_IDS=new Set(BUILTIN_PROVIDERS.map(provider=>provider.id));
 
 function providerCard(provider:ModelProvider,services:number,onPick:(providerId:string)=>void,wide=false,note?:string){
-  const mark=providerMark(provider.id,provider.name),host=providerHost(provider.baseUrl);
+  const host=providerHost(provider.baseUrl);
   return <button type="button" key={provider.id} className={`provider-card${wide?' is-wide':''}`} disabled={!provider.active} onClick={()=>onPick(provider.id)}>
-    <span className="provider-card-mark" style={{background:markTint(mark.color),color:mark.color}} aria-hidden="true">{mark.label}</span>
-    <span className="provider-card-text">
-      <strong>{provider.name}</strong>
-      <small>{note??[host,services?`${services} 个服务`:'尚未接入服务'].filter(Boolean).join(' · ')}</small>
-    </span>
+    <ProviderCardIdentity provider={provider} caption={note??[host,services?`${services} 个服务`:'尚未接入服务'].filter(Boolean).join(' · ')}/>
     {!provider.active&&<span className="tag provider-card-flag">已停用</span>}
   </button>;
 }

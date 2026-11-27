@@ -29,7 +29,7 @@ try{
     await input('input[autocomplete="username"]',account);await input('#login-password','Review-local-2026!');await click('登录');await wait('!!document.querySelector("#v4-sidebar")');
   };
   const nav=async text=>{check(await evaluate(`(()=>{const el=[...document.querySelectorAll('#v4-sidebar nav button')].find(e=>e.textContent.includes(${JSON.stringify(text)}));el?.click();return !!el})()`),'navigate '+text);await pause(250);};
-  await viewport(1440);await login('review-ops');await nav('模型目录');await click('登记模型');
+  await viewport(1440);await login('review-ops');await nav('模型登记');await click('手动新增模型');
   await wait('document.body.innerText.includes("预占费用的预计输出 Token")');
   check(await evaluate(`(()=>{const d=document.querySelector('dialog[open]');const label=[...d.querySelectorAll('label')].find(e=>e.textContent.includes('预占费用的预计输出'));const field=document.getElementById(label.htmlFor);return field.type==='number'&&!field.required&&field.value===''})()`),'model estimate is an optional standard numeric field');
   await evaluate(`(()=>{const d=document.querySelector('dialog[open]');const label=[...d.querySelectorAll('label')].find(e=>e.textContent.includes('单次上下文'));document.getElementById(label.htmlFor).focus()})()`);

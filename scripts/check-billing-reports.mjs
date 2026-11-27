@@ -13,31 +13,39 @@ export async function checkBillingReports({cp,gateway,web,seeded,cdp,evaluate,wa
   const command=async(type,payload)=>{const input={type,payload,idempotencyKey:randomUUID()},preview=await api('/api/v1/platform/preview',input);return (await api('/api/v1/platform/commands',{...input,previewToken:preview.previewToken})).result;};
   await request('/api/v1/auth/logout',{});await cdp.send('Page.navigate',{url:web+'/?ui=beacon'});await login('web-ops',seeded.adminPassword);
   const state=await api('/api/v1/platform/state'),definition=state.definitions[0],service=state.services[0];
+  const initialCost=(await api('/api/v1/platform/analytics/usage',{})).totals.cost;
   await command('save.service',{...service,mappings:service.mappings.map(m=>({...m,costPrice:{inputPrice:1,outputPrice:2,cachedInputPrice:0.1}}))});
-  await command('save.definition',{...definition,billingMultiplier:1.5});
+  await command('settings.update',{yuanPerDollar:2});
+  const priced=await command('pricing.update',{serviceId:service.id,mappings:[{
+    definitionId:service.mappings[0].definitionId,inputPrice:1,outputPrice:1.5,cachedInputPrice:0.25,priceCurrencies:{baseline:'USD'},
+  }]});
+  check(priced.mappings[0].originalPricing.baseline.amounts.outputPrice===1.5&&priced.mappings[0].outputPrice===3,'USD baseline and its CNY equivalent are both persisted');
+  await command('save.definition',{...definition,billingMultiplier:2});
   await cdp.send('Page.reload');await waitFor(`!!document.querySelector('#v4-sidebar')`);await clickNav('模型服务');await clickExact('编辑服务与价格');
-  await waitFor(`!!document.querySelector('dialog[open]')`);
-  const costField=await evaluate(`(()=>{const label=[...document.querySelectorAll('dialog[open] label')].find(l=>l.textContent.includes('· 输入成本价'));const group=label.closest('details');if(group)group.open=true;label.scrollIntoView({block:'center'});return {id:label.control.id,value:label.control.value};})()`);
-  check(costField.value==='1','upstream cost is independently editable in the contracted service form');await setInput('#'+costField.id,'');await clickExact('保存模型服务');
-  check(await evaluate(`document.getElementById(${JSON.stringify(costField.id)}).validity.valueMissing&&document.activeElement.id===${JSON.stringify(costField.id)}&&document.querySelectorAll('dialog[open]').length===1`),'missing required cost input is rejected and focused before confirmation');
-  await setInput('#'+costField.id,'1');await clickExact('保存模型服务');await waitFor(`[...document.querySelectorAll('dialog[open]')].some(d=>d.innerText.includes('上游成本价：原 → 新'))`);
-  await screenshot('billing-service-pricing-preview-1440.png');await clickExact('返回修改');await waitFor(`document.querySelectorAll('dialog[open]').length===1`);await clickExact('取消');
-  await clickNav('模型目录');
+  await waitFor(`!!document.querySelector('.editor-workflow')`);
+  await clickExact('选择模型');await clickExact('配置 1 个模型');
+  const costField=await evaluate(`(()=>{const label=[...document.querySelectorAll('.editor-workflow label')].find(l=>l.textContent.startsWith('输入成本价'));label.scrollIntoView({block:'center'});return {selector:'#'+CSS.escape(label.control.id),value:label.control.value};})()`);
+  check(costField.value==='1','upstream cost is independently editable in the contracted service form');await setInput(costField.selector,'');await clickExact('核对保存');
+  check(await evaluate(`document.querySelector(${JSON.stringify(costField.selector)}).validity.valueMissing&&document.activeElement===document.querySelector(${JSON.stringify(costField.selector)})&&!document.querySelector('dialog[open]')`),'missing required cost input is rejected and focused before review');
+  await setInput(costField.selector,'1');await clickExact('核对保存');await waitFor(`document.querySelector('.editor-workflow [aria-current="step"]')?.textContent.includes('核对保存')`);
+  await screenshot('billing-service-pricing-preview-1440.png');await clickExact('上一步');await clickExact('取消');
+  await clickNav('模型登记');
   await evaluate(`(()=>{const button=[...document.querySelectorAll('[data-page="catalog"] button')].find(b=>b.textContent==='编辑模型定义');button.click()})()`);
   await waitFor(`!!document.querySelector('dialog[open]')`);
-  const multiplier=await evaluate(`(()=>{const label=[...document.querySelectorAll('dialog[open] label')].find(l=>l.textContent.includes('计费倍率'));return {id:label.control.id,type:label.control.type,value:label.control.value}})()`);
-  check(multiplier.type==='number'&&multiplier.value==='1.5','model multiplier uses the standard numeric editor');
-  await setInput('#'+multiplier.id,'2');await screenshot('billing-model-editor-1440.png');await setViewport(390,844);await screenshot('billing-model-editor-390.png');
-  check(await evaluate('document.documentElement.scrollWidth<=document.documentElement.clientWidth'),'multiplier editor fits at 390');await setViewport(1440,1000);
-  await clickExact('继续');await waitFor(`[...document.querySelectorAll('dialog[open]')].some(d=>d.innerText.includes('×1.5 → ×2'))`);await screenshot('billing-preview-1440.png');await clickExact('确认执行');await waitFor(`!document.querySelector('dialog[open]')`);
-  check((await api('/api/v1/platform/state')).definitions.find(d=>d.id===definition.id).billingMultiplier===2,'multiplier persists through the real preview and save');
+  check(await evaluate(`!document.querySelector('dialog[open]').innerText.includes('计费倍率')&&!document.querySelector('[data-page="catalog"]').innerText.includes('调整倍率')`),'model registration has no multiplier display or editing controls');
+  const nameField=await evaluate(`[...document.querySelectorAll('dialog[open] label')].find(label=>label.textContent.startsWith('显示名称')).control.id`);
+  await setInput('#'+nameField,'回归计费模型');await screenshot('billing-model-editor-1440.png');await setViewport(390,844);await screenshot('billing-model-editor-390.png');
+  check(await evaluate('document.documentElement.scrollWidth<=document.documentElement.clientWidth'),'registration editor fits at 390');await setViewport(1440,1000);
+  await clickExact('继续');await waitFor(`document.querySelectorAll('dialog[open]').length===2`);await clickExact('确认执行');await waitFor(`!document.querySelector('dialog[open]')`);
+  const registered=(await api('/api/v1/platform/state')).definitions.find(d=>d.id===definition.id);
+  check(registered.name==='回归计费模型'&&registered.billingMultiplier===2,'editing model registration preserves the historical multiplier');
   const issued=await command('key.issue',{name:'倍率报表隔离验证',purpose:'personal',memberId:seeded.employeeId});
   const invoke=async()=>{
     const requestId='billing-check-'+randomUUID(),response=await fetch(gateway+'/v1/chat/completions',{method:'POST',headers:{'content-type':'application/json',authorization:'Bearer '+issued.secret,'x-request-id':requestId,'idempotency-key':requestId},body:JSON.stringify({model:'test-model',messages:[{role:'user',content:'local billing acceptance'}],max_tokens:32})});
     await response.text();assert.equal(response.status,200);return (await api('/api/v1/platform/calls/query',{requestId})).items[0];
   };
   const charged=await invoke(),usage=charged.inputTokens-charged.cachedInputTokens;
-  check(charged.actualAmount===Math.ceil((usage*2+charged.outputTokens*3+charged.cachedInputTokens*0.5)*2)/1e6,'real local gateway settles at the configured model multiplier');
+  check(charged.admission.price.currency==='CNY'&&charged.actualAmount===Math.ceil((usage*2+charged.outputTokens*3+charged.cachedInputTokens*0.5)*2)/1e6,'real local gateway settles the USD baseline at its locked CNY equivalent and model multiplier');
   check(charged.admission.costPrice.outputPrice===2&&charged.admission.price.billing.multiplier===2,'actual log preserves independent cost and billing snapshots');
   await command('save.definition',{...definition,billingMultiplier:0});const free=await invoke();
   check(free.actualAmount===0&&free.billableState==='confirmed','zero multiplier settles as a confirmed free business call');
@@ -72,7 +80,7 @@ export async function checkBillingReports({cp,gateway,web,seeded,cdp,evaluate,wa
   const csv=await evaluate(`(async()=>{const original=URL.createObjectURL.bind(URL);let done;const ready=new Promise(r=>done=r),prevent=e=>{if(e.target instanceof HTMLAnchorElement)e.preventDefault();};document.addEventListener('click',prevent,true);URL.createObjectURL=blob=>{blob.text().then(done);return original(blob);};try{[...document.querySelectorAll('.usage-cockpit button')].find(b=>b.textContent==='导出 CSV').click();return await ready;}finally{URL.createObjectURL=original;document.removeEventListener('click',prevent,true);}})()`);
   check(csv.includes("'=1+1"),'CSV neutralizes formula-like model names');
   const summary=await api('/api/v1/platform/analytics/usage',{});
-  check(summary.totals.cost.unknownRequests>0&&summary.totals.cost.comparableRequests>=2,'historical unknown costs coexist with known new costs');
+  check(summary.totals.cost.unknownRequests===initialCost.unknownRequests&&summary.totals.cost.comparableRequests>=initialCost.comparableRequests+2,'historical cost status is preserved while new calls record known costs');
   for(const mode of ['azure','sidebar','next','classic','beacon']){
     await cdp.send('Page.navigate',{url:web+'/?ui='+mode});await waitFor(`!!document.querySelector('h1')&&document.body.innerText.includes('用量驾驶舱')`);
     if(['azure','beacon'].includes(mode))await clickNav('用量驾驶舱');else await evaluate(`(()=>{const b=[...document.querySelectorAll('button')].find(b=>b.textContent.trim()==='用量驾驶舱');b?.click();})()`);

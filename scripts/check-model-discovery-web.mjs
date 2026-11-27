@@ -42,7 +42,7 @@ export async function checkModelDiscovery({cp,web,seeded,cdp,evaluate,waitFor,se
 
   // Change a real public metadata field through the operator's existing editor.
   await cdp.send('Page.navigate',{url:web+'/?ui=beacon'});await waitFor(`!!document.querySelector('#v4-sidebar')`);
-  await click('模型目录','#v4-sidebar');await waitFor(`document.querySelector('h1')?.textContent==='模型目录'`);
+  await click('模型登记','#v4-sidebar');await waitFor(`document.querySelector('h1')?.textContent==='模型登记'`);
   await evaluate(`(()=>{const row=[...document.querySelectorAll('[data-page="catalog"] tbody tr')].find(r=>r.textContent.includes('本地·通用助手'));const b=[...row.querySelectorAll('button')].find(b=>b.textContent==='编辑模型定义');b.focus();b.click();})()`);
   await waitFor(`!!document.querySelector('dialog[open]')`);
   check(await evaluate(`!!document.querySelector('dialog[open] .multi-select-trigger')&&!document.querySelector('select[multiple]')`),'operator capabilities use contracted MultiSelect');

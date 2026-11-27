@@ -46,7 +46,7 @@ export async function checkModelManagement({cp,web,seeded,cdp,evaluate,waitFor,c
           check((await visibleText()).includes('首次接入引导'),'first-use guide remains available');
           check(await evaluate(`!![...document.querySelectorAll('.page button')].find(e=>e.getClientRects().length&&e.textContent.trim()==='验证连接')`),'verification is directly available without configuration tabs');
         }
-        if(label==='模型池')check((await visibleText()).includes('2 个服务 / 1 个模型'),'pool counts multiple services and deduplicates logical models');
+        if(label==='模型池')check(await evaluate(`[...document.querySelectorAll('[data-page="pools"] tbody tr')].some(row=>row.innerText.includes('2 个服务')&&row.innerText.includes('1 个模型'))`),'pool counts multiple services and deduplicates logical models');
         if(label==='容量与保护'){
           const text=await visibleText();
           check(text.includes('RPM 120')&&text.includes('RPM 90')&&text.includes('并发 8'),'capacity displays inherited and custom limits');
@@ -58,27 +58,27 @@ export async function checkModelManagement({cp,web,seeded,cdp,evaluate,waitFor,c
     await setViewport(1440,1000);
     await nav('容量与保护');
     await pageClick('编辑服务保护');
-    await waitFor(`!!document.querySelector('dialog[open]')`);
+    await waitFor(`!!document.querySelector('.editor-workflow')`);
     await pressKey('Tab');
-    check(await evaluate(`document.querySelector('dialog[open]').contains(document.activeElement)`),`${mode}: keyboard stays inside editor`);
-    await closeModal();
-    check(await evaluate(`document.activeElement?.textContent==='编辑服务保护'`),`${mode}: Escape returns to the opener`);
+    check(await evaluate(`document.querySelector('.editor-workflow').contains(document.activeElement)`),`${mode}: the first connection field is reachable by keyboard`);
+    await clickExact('取消');
+    await waitFor(`!document.querySelector('.editor-workflow')`);
   }
   await cdp.send('Page.navigate',{url:`${web}/?ui=beacon`});
   await waitFor(`!!document.querySelector('#v4-sidebar')`);
   await nav('模型池');
   await pageClick('创建模型池');
-  await waitFor(`!!document.querySelector('dialog[open]')`);
+  await waitFor(`!!document.querySelector('.editor-workflow')`);
   // Fields explicitly render type="text".
-  const textSelector='dialog[open] input[type="text"]';
+  const textSelector='.editor-workflow input[type="text"]';
   check(await setInput(textSelector,'保留的模型池草稿'),'pool name accepts a draft');
-  check(await evaluate(`!!document.querySelector('dialog[open] .multi-select')`),'pool uses the contracted MultiSelect');
+  check(await evaluate(`!!document.querySelector('.editor-workflow .multi-select')`),'pool uses the contracted MultiSelect');
   await clickExact('新建模型服务并验证，完成后返回');
   await waitFor(`document.querySelector('dialog[open] h2')?.textContent==='接入模型服务'`);
   await pressKey('Escape');
-  await waitFor(`document.querySelector('dialog[open] h2')?.textContent==='创建模型池'`);
+  await waitFor(`document.querySelector('.editor-workflow [aria-current="step"]')?.textContent.includes('模型池与来源')`);
   check(await evaluate(`document.querySelector(${JSON.stringify(textSelector)})?.value==='保留的模型池草稿'`),'nested service cancellation restores the parent pool draft');
-  await closeModal();
+  await clickExact('取消');
   await nav('模型服务');
   await pageClick('验证连接');
   await waitFor(`document.body.innerText.includes('最近一次连接验证')`,25000);
@@ -105,7 +105,7 @@ export async function checkModelManagement({cp,web,seeded,cdp,evaluate,waitFor,c
   assert.deepEqual(after.pools,expected.pools);
   assert.deepEqual(after.services.map(({verifiedAt,verificationMessage,protocolCapabilities,...s})=>s),expected.services.map(({verifiedAt,verificationMessage,protocolCapabilities,...s})=>s));
   check(true,'navigation, editor cancellation and protection changes preserve model relations and service configuration');
-  await nav('模型目录');
+  await nav('模型登记');
   await pageClick('编辑模型定义');
   await waitFor(`document.querySelector('dialog[open] h2')?.textContent==='编辑模型定义'`);
   await closeModal();

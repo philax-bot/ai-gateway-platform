@@ -1,5 +1,5 @@
 import {hasPermission,ROLE_LABELS,ALERT_METRICS,type PublicUpstreamCredential,type SharedCapacity,type WebhookChannel} from '@ai-gateway/contracts';
-import { QUOTA_FOREVER, isPermanentQuota, applicationBillingMode, parseMemberImport, MODEL_CAPABILITIES, MODEL_KINDS, METER_UNITS, ROUTING_STRATEGIES, modelProviders, BUILTIN_PROVIDERS, type ModelProvider, type AlertRule, type AutoRule, type Application, type ApprovalKind, type CallLog, type Entitlement, type ModelDefinition, type ModelPool, type ModelService, type Plan, type PlatformSnapshot, type Project } from '@ai-gateway/contracts';
+import { QUOTA_FOREVER, isPermanentQuota, applicationBillingMode, parseMemberImport, MODEL_CAPABILITIES, MODEL_KINDS, METER_UNITS, ROUTING_STRATEGIES, modelProviders, BUILTIN_PROVIDERS, type ModelProvider, type AlertRule, type AutoRule, type Application, type ApprovalKind, type CallLog, type Entitlement, type ModelDefinition, type ModelPool, type ModelService, type PlatformCommand, type Plan, type PlatformSnapshot, type Project } from '@ai-gateway/contracts';
 import { date,endOfDay, toDateInput, type Editor, type FieldSpec, type FormValues, type RelatedResource } from './components';
 import { limitFields,limitInitial,readLimits } from './limit-fields';
 import { organizationPath,organizationTree } from './organizations';
@@ -7,10 +7,24 @@ import {approvalFormContext,approvalLabels} from './approval-presentation';
 import {availablePlanModels} from './model-readiness';
 import {memberLabel} from './person-identity';
 import type {PersonScope} from '@ai-gateway/contracts';
+import {OFFICIAL_MODEL_PRESETS,OFFICIAL_MODEL_REFERENCE_PRICES,officialModelPresetId,type OfficialModelPreset} from '@ai-gateway/contracts';
+import {referencePriceFields,servicePriceCurrency,servicePriceCurrencyKey,serviceReferenceGroup,serviceReferencePrice} from './model-reference-price';
 
-export type RunCommand=(type:string,payload:Record<string,unknown>,confirm?:boolean)=>Promise<unknown|null>;
+export type RunCommand=(type:string,payload:Record<string,unknown>,confirm?:boolean|PlatformCommand)=>Promise<unknown|null>;
 const option=(id:string,name:string)=>({value:id,label:name});
 const values=(value:string|string[]|undefined)=>Array.isArray(value)?value:[];
+function defaultUpstreamModel(definition:ModelDefinition,providerId:string){
+  const preset=OFFICIAL_MODEL_PRESETS.find(item=>item.providerId===providerId&&officialModelPresetId(item)===definition.officialPresetId&&item.kind===(definition.kind??'chat'));
+  return preset?.upstreamModel??definition.modelId;
+}
+function registeredProviders(definition:ModelDefinition){
+  if(definition.providerIds)return definition.providerIds;
+  const preset=OFFICIAL_MODEL_PRESETS.find(item=>item.kind===(definition.kind??'chat')&&(definition.officialPresetId?officialModelPresetId(item)===definition.officialPresetId:item.upstreamModel===definition.modelId));
+  return preset?[preset.providerId]:[];
+}
+export function modelLinkedToProvider(data:PlatformSnapshot,definition:ModelDefinition,providerId:string){
+  return registeredProviders(definition).includes(providerId)||data.services.some(service=>(service.providerId??'openai-compatible')===providerId&&service.mappings.some(mapping=>mapping.definitionId===definition.id));
+}
 function readCostPrice(v:FormValues,definitionId:string){
   const keys=['inputPrice','outputPrice','cachedInputPrice'] as const,raw=keys.map(kind=>v[`cost:${kind}:${definitionId}`]);
   if(raw.every(value=>value===''))return null;
@@ -22,13 +36,11 @@ export function makeEditors(d:PlatformSnapshot,run:RunCommand,open:(editor:Edito
   const yesNo=[option('yes','启用'),option('no','停用')];
   const defaultExpiry=toDateInput(new Date(Date.now()+30*86400000).toISOString());
   function validateService(v:FormValues){
-    if(!values(v.definitionIds).length)throw new Error('请选择至少一个提供的模型；尚未登记时可在下方新建模型定义。');
-    if(v.credentialMode==='managed'&&!(d.upstreamCredentials??[]).some(item=>item.id===v.credentialId&&item.providerId===v.providerId&&item.active))throw new Error('请选择当前供应商的有效托管凭据，或新建上游凭据后继续。');
-    if(v.credentialMode==='environment'&&!/^UPSTREAM_[A-Z0-9_]+$/.test(String(v.credentialRef)))throw new Error('环境变量名称必须以 UPSTREAM_ 开头，只能包含大写字母、数字和下划线。供应商密钥请使用托管上游凭据。');
+    if(v.credentialMode==='managed'&&!(d.upstreamCredentials??[]).some(item=>!item.serviceId&&item.id===v.credentialId&&item.providerId===v.providerId&&item.active))throw new Error('请选择当前供应商的有效托管凭据，或新建上游凭据后继续。');
     if(v.credentialMode==='inline'&&!v.credentialSecret&&!scopedCredential(v))throw new Error('请填写供应商密钥，或改用已有托管凭据。');
   }
   /* A service-scoped secret is stored as a hidden credential; find it only to prefill the mode. */
-  function scopedCredential(v:FormValues){return (d.upstreamCredentials??[]).some(item=>item.serviceId&&item.id===v.credentialId);}
+  function scopedCredential(v:FormValues){return (d.upstreamCredentials??[]).some(item=>item.serviceId&&item.active&&item.id===v.credentialId&&item.providerId===v.providerId);}
   function rebuildWith(latest:PlatformSnapshot,recipe:(next:ReturnType<typeof makeEditors>)=>void):Editor{
     let result:Editor|undefined;recipe(makeEditors(latest,run,next=>{result=next;}));if(!result)throw new Error('无法恢复原表单');return result;
   }
@@ -37,15 +49,29 @@ export function makeEditors(d:PlatformSnapshot,run:RunCommand,open:(editor:Edito
     return fields.map(field=>{
       const scopes:Record<string,PersonScope>={managerId:'manager',ownerId:'owner',sponsorId:'sponsor',memberId:type==='project.allocate'?'project-allocation':'directory',memberIds:type==='project.members'?'project-members':'onboarding'};
       if(scopes[field.key])field={...field,type:'person',person:{scope:scopes[field.key],multiple:field.type==='multiple',projectId:typeof initial.projectId==='string'?initial.projectId:undefined,...field.person}};
+      if(type==='save.service'&&field.key==='definitionIds'&&hasPermission(d.actor,'models.write'))return {...field,create:{kind:'definition',label:'新建模型定义，完成后返回'}};
       if(!d.actor.roles.includes('operator'))return field;
-      const create=field.key.startsWith('service:')?{kind:'service' as const,label:'新建模型服务并验证，完成后返回',definitionId:field.key.slice(8)}:type==='save.service'&&field.key==='definitionIds'?{kind:'definition' as const,label:'新建模型定义，完成后返回'}:topup?undefined:related[field.key];
+      const create=field.key.startsWith('service:')?{kind:'service' as const,label:'新建模型服务并验证，完成后返回',definitionId:field.key.slice(8)}:topup?undefined:related[field.key];
       return {...field,create:field.create??create};
     });
   }
   function edit(title:string,fields:FieldSpec[],initial:FormValues,type:string,transform:(values:FormValues)=>Record<string,unknown>,description?:string,onSaved?:(value:unknown)=>void,context?:Editor['context'],submitLabel?:string,danger=false){
     const fieldSpecs=relatedFields(fields,type,type==='distribution.execute'&&transform(initial).operation==='topup',initial);
     let saved:unknown;
-    const editor:Editor={title,fields:fieldSpecs,initial,description,commandType:type,getResult:()=>saved,context,danger,submitLabel:submitLabel??(type==='save.service'?'保存模型服务':undefined),submit:async v=>{if(type==='save.service')validateService(v);if(type==='save.pool'&&fieldSpecs.some(f=>f.key==='serviceIds'&&f.required)&&!values(v.serviceIds).length)throw new Error('请选择至少一个未归属其他模型池的模型服务。');const result=await run(type,transform(v));if(result===null)return false;saved=result;onSaved?.(result);return true;}};
+    const payload=(v:FormValues)=>{
+      if(type==='save.service'){
+        validateService(v);
+        if(!values(v.definitionIds).length)throw new Error('请选择至少一个提供的模型。');
+      }
+      if(type==='save.pool'&&fieldSpecs.some(f=>f.key==='serviceIds'&&f.required)&&!values(v.serviceIds).length)throw new Error('请选择至少一个未归属其他模型池的模型服务。');
+      return transform(v);
+    };
+    const guided=type==='save.service'||type==='pricing.update'&&'definitionIds'in initial||type==='save.pool'&&!initial.id;
+    const editor:Editor={title,fields:fieldSpecs,initial,description,commandType:type,getResult:()=>saved,context,danger,
+      submitLabel:submitLabel??(guided?(type==='save.service'?'保存模型服务':type==='save.pool'?'创建模型池':'保存计价'):undefined),
+      review:guided?v=>({type,payload:payload(v),idempotencyKey:crypto.randomUUID()}):undefined,
+      validateConnection:type==='save.service'?validateService:undefined,
+      submit:async(v,prepared)=>{const result=await run(type,prepared?.payload??payload(v),prepared??true);if(result===null)return false;saved=result;onSaved?.(result);return true;}};
     const collections={'save.provider':'providers','save.definition':'definitions','save.service':'services','save.pool':'pools','save.plan':'plans','save.organization':'organizations','save.member':'members','save.project':'projects','save.application':'applications','save.rule':'rules'} as const;
     if(type in collections){
       const collection=collections[type as keyof typeof collections],id=type==='save.pool'?initial.id||undefined:transform(initial).id;
@@ -155,18 +181,32 @@ export function makeEditors(d:PlatformSnapshot,run:RunCommand,open:(editor:Edito
         {key:'password',label:existing?'设置新密码（留空保留）':'首次登录密码',type:'password',group:existing?'账户与职责（按需调整）':undefined,required:!existing,help:'至少 12 位。密码不会出现在成员列表和审计中。'},
       ],{name:existing?.name??'',directoryId:existing?.directoryId??'',organizationId:existing?.organizationId??d.actor.organizationId,category:existing?.category??'employee',tags:existing?.tags?.join(', ')??'',roles:existing?.roles??['employee'],sponsorId:existing?.sponsorId??'',validUntil:toDateInput(existing?.validUntil),active:existing?.active===false?'no':'yes',password:'',...limitInitial('member',existing?.limits)},'save.member',v=>({id:existing?.id,name:v.name,directoryId:v.directoryId,organizationId:v.organizationId,category:v.category,password:v.password,tags:String(v.tags).split(',').map(s=>s.trim()).filter(Boolean),roles:values(v.roles),active:v.active==='yes',validUntil:v.validUntil?endOfDay(v.validUntil):null,sponsorId:v.sponsorId||null,limits:readLimits('member',v)}));
     },
-    definition(existing?:ModelDefinition){
+    definition(existing?:ModelDefinition,preset?:OfficialModelPreset,providerId?:string){
+      const providers=modelProviders(d.providers);
+      const defaultProvider=providers.find(provider=>provider.id===(preset?.providerId??providerId));
+      const defaultKind=defaultProvider?.kinds.includes('chat')?'chat':defaultProvider?.kinds[0]??'chat';
+      const providerIds=existing?registeredProviders(existing):defaultProvider?[defaultProvider.id]:[];
+      const referencePreset=preset??OFFICIAL_MODEL_PRESETS.find(item=>existing&&item.kind===(existing.kind??'chat')&&(existing.officialPresetId?officialModelPresetId(item)===existing.officialPresetId:item.upstreamModel===existing.modelId));
+      const suggestedQuote=referencePreset&&providerIds.includes(referencePreset.providerId)
+        ?OFFICIAL_MODEL_REFERENCE_PRICES.find(quote=>quote.providerId===referencePreset.providerId&&quote.upstreamModel===referencePreset.upstreamModel):undefined;
+      const references=referencePriceFields(providers,existing?.referencePrices??(suggestedQuote?[suggestedQuote]:[]),existing?.modelId??preset?.upstreamModel??'');
+      const occupied=!!preset&&d.definitions.some(definition=>definition.modelId===preset.upstreamModel);
+      const presetDescription=preset?`官方上游标识：${preset.upstreamModel}。核对平台对外标识和配置上下文后保存。${occupied?'默认对外标识已被使用，请填写其他标识。':''}`:undefined;
       edit(existing?'编辑模型定义':'创建模型定义',[
-        {key:'name',label:'显示名称',required:true},{key:'modelId',label:'对外模型标识',required:true},{key:'kind',label:'模型类型',type:'select',required:true,options:Object.entries(MODEL_KINDS).map(([id,name])=>option(id,name))},
-        {key:'billingMultiplier',label:'计费倍率',type:'number',step:'0.000001',required:true,show:()=>hasPermission(d.actor,'pricing.write'),help:'0–100，最多六位小数。计费价 = 服务计费基准价 × 倍率；0 为业务免费，不免除上游成本。仅影响新请求。'},
+        {key:'name',label:'显示名称',required:true},{key:'modelId',label:'对外模型标识',required:true},{key:'kind',label:'模型类型',type:'select',required:true,options:Object.entries(MODEL_KINDS).map(([id,name])=>option(id,name)),onChange:(kind,v)=>({providerIds:values(v.providerIds).filter(id=>providers.some(provider=>provider.id===id&&provider.kinds.some(item=>item===kind)))})},
         {key:'vendor',label:'厂商',help:'可选，面向用户展示；不从模型名称自动推断。'},
+        {key:'providerIds',label:'关联供应商',type:'multiple',optionsWhen:v=>providers.filter(provider=>provider.kinds.some(kind=>kind===v.kind)||values(v.providerIds).includes(provider.id)).map(provider=>option(provider.id,provider.name+(provider.active?'':'（停用）'))),help:'接入模型服务时，可在这些供应商下选择此模型。一个模型可关联多个供应商。'},
         {key:'contextTokens',label:'单次上下文 Token',type:'number',step:'1',required:true,help:'平台配置上限，参与调用准入。'},
         {key:'description',label:'能力说明',type:'textarea',help:'用一两句话介绍模型定位和适用任务，展示在用户模型卡片中。'},
         {key:'capabilities',label:'已确认接入能力',type:'multiple',options:Object.entries(MODEL_CAPABILITIES).map(([id,name])=>option(id,name)),help:'仅勾选已在当前平台接入中核实的能力。留空表示未维护，不表示不支持；修改资料不会自动验证模型。'},
         {key:'maxOutputTokens',label:'最大输出 Token（资料参考）',type:'number',step:'1',help:'可选，不超过配置上下文；只作选型参考，不设置调用保护上限。'},
         {key:'estimatedOutputTokens',label:'预占费用的预计输出 Token',type:'number',step:'1',help:'仅用于事前费用与 TPM 预估，不限制模型生成。留空使用默认 16384；可按该模型历史用量调整。'},
         {key:'active',label:'状态',type:'select',options:yesNo},
-      ],{kind:existing?.kind??'chat',name:existing?.name??'',modelId:existing?.modelId??'',billingMultiplier:String(existing?.billingMultiplier??1),vendor:existing?.vendor??'',contextTokens:String(existing?.contextTokens??32768),capabilities:existing?.capabilities??[],maxOutputTokens:existing?.maxOutputTokens===undefined?'':String(existing.maxOutputTokens),estimatedOutputTokens:existing?.estimatedOutputTokens===undefined?'':String(existing.estimatedOutputTokens),description:existing?.description??'',active:existing?.active===false?'no':'yes'},'save.definition',v=>({id:existing?.id,...v,billingMultiplier:hasPermission(d.actor,'pricing.write')?Number(v.billingMultiplier):undefined,contextTokens:Number(v.contextTokens),maxOutputTokens:v.maxOutputTokens===''?null:Number(v.maxOutputTokens),estimatedOutputTokens:v.estimatedOutputTokens===''?null:Number(v.estimatedOutputTokens),active:v.active==='yes'}));
+        ...references.fields,
+      ],{...references.initial,kind:existing?.kind??preset?.kind??defaultKind,providerIds,name:existing?.name??preset?.name??'',modelId:existing?.modelId??(occupied?'':preset?.upstreamModel??''),vendor:existing?.vendor??defaultProvider?.name??'',contextTokens:String(existing?.contextTokens??preset?.contextTokens??32768),capabilities:existing?.capabilities??[],maxOutputTokens:existing?.maxOutputTokens===undefined?'':String(existing.maxOutputTokens),estimatedOutputTokens:existing?.estimatedOutputTokens===undefined?'':String(existing.estimatedOutputTokens),description:existing?.description??'',active:existing?.active===false?'no':'yes'},'save.definition',v=>({
+        id:existing?.id,...Object.fromEntries(Object.entries(v).filter(([key])=>!key.startsWith('reference:'))),referencePrices:references.read(v),
+        ...(preset&&v.kind===preset.kind?{officialPresetId:officialModelPresetId(preset)}:{}),contextTokens:Number(v.contextTokens),maxOutputTokens:v.maxOutputTokens===''?null:Number(v.maxOutputTokens),estimatedOutputTokens:v.estimatedOutputTokens===''?null:Number(v.estimatedOutputTokens),active:v.active==='yes',
+      }),presetDescription);
     },
     provider(existing?:ModelProvider){
       edit(existing?'编辑供应商':'创建供应商',[
@@ -179,54 +219,96 @@ export function makeEditors(d:PlatformSnapshot,run:RunCommand,open:(editor:Edito
     providerDelete(existing:ModelProvider){
       const services=d.services.filter(service=>(service.providerId??'openai-compatible')===existing.id),credentials=(d.upstreamCredentials??[]).filter(item=>item.providerId===existing.id),restore=BUILTIN_PROVIDERS.some(item=>item.id===existing.id);
       const blockers=[services.length?`${services.length} 个模型服务`:'',credentials.length?`${credentials.length} 个上游凭据`:''].filter(Boolean).join('、');
-      edit(`${restore?'恢复默认供应商':'删除供应商'} · ${existing.name}`,[{key:'confirm',label:`输入供应商名称“${existing.name}”以确认`,required:true}],{confirm:''},'delete.provider',v=>{if(String(v.confirm).trim()!==existing.name)throw new Error('名称不一致，未执行。');return {id:existing.id};},restore?'删除本地改写，回到内置默认地址与类型；历史调用、审计与已发布路由按原版本保留。':`删除后该供应商不再可选；历史调用与审计保留。${blockers?`当前仍有关联：${blockers}，需先迁移或停用。`:'当前无关联服务与凭据。'}`,
+      edit(`${restore?'恢复默认供应商':'删除供应商'} · ${existing.name}`,[{key:'confirm',label:`输入供应商名称“${existing.name}”以确认`,required:true}],{confirm:''},'delete.provider',v=>{if(String(v.confirm).trim()!==existing.name)throw new Error('名称不一致，未执行。');return {id:existing.id};},restore?'删除本地改写，回到内置默认地址与类型；历史调用、审计与已发布路由按原版本保留。':`删除会移除该供应商及其模型关联，历史调用与审计保留。${blockers?`当前仍有关联：${blockers}，需先迁移或停用。`:'当前无关联服务与凭据。'}`,
         undefined,undefined,restore?'恢复默认':'删除供应商',true);
     },
     service(existing?:ModelService,definitionId?:string,providerId?:string,pricesOnly=false):Editor|void{
       /* New service starts from the provider picker: the template decides adapter and address. */
       if(!existing&&!providerId&&!pricesOnly&&pickProvider){pickProvider(id=>{const picked=makeEditors(d,run,open,pickProvider).service(undefined,definitionId,id);if(picked)open(picked);});return;}
-      const providers=modelProviders(d.providers),provider=providers.find(p=>p.id===(existing?.providerId??providerId??'openai-compatible'));
+      const providers=modelProviders(d.providers);
+      const modelOptions=(id:string)=>{
+        const supplier=providers.find(item=>item.id===id);
+        const keepExisting=(existing?.providerId??'openai-compatible')===id;
+        return d.definitions.filter(definition=>(keepExisting&&existing?.mappings.some(mapping=>mapping.definitionId===definition.id))
+          ||(definition.active&&supplier?.kinds.includes(definition.kind??'chat')&&modelLinkedToProvider(d,definition,id)));
+      };
+      const preferred=definitionId?providers.find(item=>item.active&&modelOptions(item.id).some(definition=>definition.id===definitionId)):undefined;
+      const provider=providers.find(p=>p.id===(existing?(existing.providerId??'openai-compatible'):providerId??preferred?.id??'openai-compatible'));
       const credentials=d.upstreamCredentials??[],scoped=credentials.find(item=>item.serviceId&&item.id===existing?.credentialId);
-      const fields:FieldSpec[]=[{key:'name',label:'服务名称',required:true},{key:'providerId',label:'供应商',type:'select',required:true,options:providers.map(p=>option(p.id,p.name+(p.active?'':'（停用）'))),onChange:(value,v)=>({credentialId:credentials.some(item=>item.id===v.credentialId&&item.providerId===value)?v.credentialId:'',baseUrl:!v.baseUrl||v.baseUrl===providers.find(p=>p.id===v.providerId)?.baseUrl?providers.find(p=>p.id===value)?.baseUrl??'':v.baseUrl})},{key:'baseUrl',label:'服务地址',required:true,help:'HTTP(S) 地址，不包含用户名、密码、查询参数。'},
-        {key:'credentialMode',label:'身份验证方式',type:'select',required:true,options:[option('managed','选择已有托管凭据'),option('managed','新建托管凭据，可被其他服务选用')].length?[option('managed','选择已有托管凭据'),option('inline','自定义密钥（仅用于当前模型服务）'),option('environment','服务端环境变量（高级）'),option('none','无需凭据')]:[],help:'密钥由控制面加密保存，页面不会回显明文。新建可复用的凭据请在下方“新建上游凭据”。'},
-        {key:'credentialId',label:'托管上游凭据',type:'select',required:true,show:v=>v.credentialMode==='managed',optionsWhen:v=>credentials.filter(item=>!item.serviceId&&item.providerId===v.providerId&&(item.active||item.id===existing?.credentialId)).map(item=>option(item.id,`${item.name} · v${item.currentVersion}${item.active?'':' · 已停用'}`)),help:'仅显示当前供应商下可复用的凭据。没有可选项时，可在下方新建并自动回填。',create:hasPermission(d.actor,'credentials.write')?{kind:'upstreamCredential',label:'新建上游凭据，完成后返回'}:undefined},
-        {key:'credentialSecret',label:'供应商密钥',type:'password',show:v=>v.credentialMode==='inline',required:!scoped,group:'服务内密钥',help:scoped?`当前已保存 v${scoped.currentVersion}；留空保留原值，填写则轮换新版本。该密钥只属于本服务，不出现在上游凭据列表。`:'仅加密保存到当前模型服务，不创建可复用凭据；服务删除后不再需要。'},
-        {key:'credentialRef',label:'服务端环境变量名称',show:v=>v.credentialMode==='environment',required:true,group:'服务端凭据配置（高级）',help:'仅填写运维已配置的 UPSTREAM_ 环境变量名称，例如 UPSTREAM_VENDOR_API_KEY；供应商密钥请改用托管凭据。'},
-        {key:'active',label:'服务状态',type:'select',options:yesNo},{key:'responsesPath',label:'Responses 路径',group:'接口路径（可选）'},{key:'messagesPath',label:'Messages 路径',group:'接口路径（可选）'},...limitFields('service','服务整体保护'),{key:'sharedCapacityId',label:'共享容量（可选）',group:'使用保护（按需调整）',type:'select',options:[option('','不共用共享容量'),...(d.sharedCapacities??[]).map(capacity=>option(capacity.id,`${capacity.name} · ${capacity.id}${capacity.active?'':' · 已停用（继承企业默认）'}`)),...(existing?.sharedCapacityId&&!(d.sharedCapacities??[]).some(capacity=>capacity.id===existing.sharedCapacityId)?[option(existing.sharedCapacityId,`${existing.sharedCapacityId} · 未登记（继承企业默认）`)]:[])],help:'同一共享容量下的服务共用一个计数与生效上限；未登记或已停用的标识继承企业默认保护。'},{key:'definitionIds',label:'提供的模型',type:'multiple',required:true,options:d.definitions.map(m=>option(m.id,`${m.name} · ${MODEL_KINDS[m.kind??'chat']}`))}];
-      fields.push({key:'cancelPath',label:'供应商视频取消路径（按需配置）',help:'仅在供应商明确支持取消时配置，必须包含 {id}，例如 /v1/videos/{id}/cancel。不会为未配置服务提供取消操作。',group:'视频任务取消（按需配置）'},{key:'cancelMethod',label:'供应商取消方法',type:'select',options:[option('POST','POST'),option('DELETE','DELETE')],group:'视频任务取消（按需配置）',show:v=>!!v.cancelPath});
-      const initial:FormValues={credentialMode:scoped?'inline':existing?.credentialId?'managed':existing?.credentialRef?'environment':existing?'none':'inline',credentialSecret:'',cancelPath:existing?.videoCancellation?.path??'',cancelMethod:existing?.videoCancellation?.method??'POST',providerId:provider?.id??'openai-compatible',responsesPath:existing?.protocolPaths?.responses??'',messagesPath:existing?.protocolPaths?.messages??'',name:existing?.name??'',baseUrl:existing?.baseUrl??provider?.baseUrl??'',credentialId:existing?.credentialId??'',credentialRef:existing?.credentialRef??'',active:existing?.active===false?'no':'yes',definitionIds:existing?.mappings.map(m=>m.definitionId)??(definitionId?[definitionId]:[]),sharedCapacityId:existing?.sharedCapacityId??'',...limitInitial('service',existing?.limits)};
+      const existingProviderId=existing?.providerId??'openai-compatible';
+      const retainedCredentialRef=(supplier:FormValues[string])=>supplier===existingProviderId?existing?.credentialRef??null:null;
+      const fields:FieldSpec[]=[{key:'name',label:'服务名称',block:'连接信息',required:true},{key:'providerId',label:'供应商',block:'连接信息',type:'select',required:true,options:providers.map(p=>option(p.id,p.name+(p.active?'':'（停用）'))),onChange:(value,v)=>{
+        const eligible=new Set(modelOptions(String(value)).map(definition=>definition.id));
+        const savedInlineId=v.credentialMode==='inline'&&scoped?.providerId===value?scoped.id:'';
+        const changed:FormValues={definitionIds:values(v.definitionIds).filter(id=>eligible.has(id)),credentialId:credentials.some(item=>item.id===v.credentialId&&item.providerId===value)?v.credentialId:savedInlineId,credentialSecret:'',baseUrl:!v.baseUrl||v.baseUrl===providers.find(p=>p.id===v.providerId)?.baseUrl?providers.find(p=>p.id===value)?.baseUrl??'':v.baseUrl};
+        if(v.credentialMode==='keep'&&!retainedCredentialRef(value))changed.credentialMode='inline';
+        for(const definition of d.definitions){
+          const key=`upstream:${definition.id}`;
+          if(!existing?.mappings.some(mapping=>mapping.definitionId===definition.id)&&v[key]===defaultUpstreamModel(definition,String(v.providerId)))changed[key]=defaultUpstreamModel(definition,String(value));
+        }
+        return changed;
+      }},{key:'baseUrl',label:'服务地址',block:'连接信息',required:true,help:'HTTP(S) 地址，不含账号密码或查询参数。'},
+        {key:'active',label:'服务状态',block:'连接信息',type:'select',options:yesNo},
+        {key:'credentialMode',label:'身份验证方式',block:'身份验证',type:'select',required:true,optionsWhen:v=>[
+          ...(retainedCredentialRef(v.providerId)?[option('keep','沿用已配置凭据')]:[]),
+          option('managed','选择已有托管凭据'),option('inline','自定义密钥（仅用于当前模型服务）'),option('none','无需凭据'),
+        ]},
+        {key:'credentialId',label:'托管上游凭据',block:'身份验证',type:'select',required:true,show:v=>v.credentialMode==='managed',optionsWhen:v=>credentials.filter(item=>!item.serviceId&&item.providerId===v.providerId&&(item.active||item.id===existing?.credentialId)).map(item=>option(item.id,`${item.name} · v${item.currentVersion}${item.active?'':' · 已停用'}`)),help:'仅显示当前供应商的可复用凭据。',create:hasPermission(d.actor,'credentials.write')?{kind:'upstreamCredential',label:'新建上游凭据，完成后返回'}:undefined},
+        {key:'credentialSecret',label:'供应商密钥',block:'身份验证',type:'password',show:v=>v.credentialMode==='inline',requiredWhen:v=>!scopedCredential(v),help:scoped?`当前已保存 v${scoped.currentVersion}。同供应商留空可保留原密钥，填写新值将轮换版本。`:'密钥加密保存，仅用于当前服务。'},
+        {key:'definitionIds',label:'提供的模型',block:'模型选择',type:'multiple',required:true,emptyOptionsLabel:'当前供应商暂无关联模型',help:'仅显示与当前供应商关联的模型。切换供应商时，会移除不再匹配的已选项。',optionsWhen:v=>modelOptions(String(v.providerId)).map(m=>option(m.id,`${m.name} · ${MODEL_KINDS[m.kind??'chat']}`))},
+        {key:'responsesPath',label:'Responses 路径',group:'接口路径（可选）'},{key:'messagesPath',label:'Messages 路径',group:'接口路径（可选）'},...limitFields('service','服务整体保护'),{key:'sharedCapacityId',label:'共享容量（可选）',group:'使用保护（按需调整）',type:'select',options:[option('','不共用共享容量'),...(d.sharedCapacities??[]).map(capacity=>option(capacity.id,`${capacity.name} · ${capacity.id}${capacity.active?'':' · 已停用（继承企业默认）'}`)),...(existing?.sharedCapacityId&&!(d.sharedCapacities??[]).some(capacity=>capacity.id===existing.sharedCapacityId)?[option(existing.sharedCapacityId,`${existing.sharedCapacityId} · 未登记（继承企业默认）`)]:[])],help:'同一共享容量下的服务共用一个计数与生效上限；未登记或已停用的标识继承企业默认保护。'}];
+      const hasVideo=(v:FormValues)=>!!v.cancelPath||d.definitions.some(definition=>definition.kind==='video'&&values(v.definitionIds).includes(definition.id));
+      fields.push({key:'cancelPath',label:'供应商视频取消路径（按需配置）',help:'仅在供应商明确支持取消时配置，必须包含 {id}，例如 /v1/videos/{id}/cancel。',group:'视频任务取消（按需配置）',show:hasVideo},{key:'cancelMethod',label:'供应商取消方法',type:'select',options:[option('POST','POST'),option('DELETE','DELETE')],group:'视频任务取消（按需配置）',show:v=>!!v.cancelPath});
+      const preselected=definitionId&&modelOptions(provider?.id??'openai-compatible').some(definition=>definition.id===definitionId);
+      const initial:FormValues={credentialMode:scoped?'inline':existing?.credentialId?'managed':existing?.credentialRef?'keep':existing?'none':'inline',credentialSecret:'',cancelPath:existing?.videoCancellation?.path??'',cancelMethod:existing?.videoCancellation?.method??'POST',providerId:provider?.id??'openai-compatible',responsesPath:existing?.protocolPaths?.responses??'',messagesPath:existing?.protocolPaths?.messages??'',name:existing?.name??'',baseUrl:existing?.baseUrl??provider?.baseUrl??'',credentialId:existing?.credentialId??'',active:existing?.active===false?'no':'yes',definitionIds:existing?.mappings.map(m=>m.definitionId)??(preselected?[definitionId]:[]),sharedCapacityId:existing?.sharedCapacityId??'',...limitInitial('service',existing?.limits)};
       for(const [kind,label] of Object.entries(MODEL_KINDS)){if(kind==='chat')continue;fields.push({key:`path:${kind}`,label:`${label}路径`,group:'接口路径（可选）',help:'同一服务的绝对路径；视频查询在提交路径后追加任务 ID。'});initial[`path:${kind}`]=existing?.modalityPaths?.[kind as keyof typeof MODEL_KINDS]??'';}
       for(const definition of d.definitions){
+        const start=fields.length;
         const id=definition.id,mapping=existing?.mappings.find(m=>m.definitionId===id),kind=definition.kind??'chat',show=(v:FormValues)=>values(v.definitionIds).includes(id),token=(v:FormValues)=>show(v)&&v[`unit:${id}`]==='tokens',meter=(v:FormValues)=>show(v)&&!token(v);
         const defaultUnit=kind==='image'?'per_image':kind==='tts'?'per_1000_characters':kind==='asr'||kind==='video'?'per_second':'tokens';
-        fields.push({key:`upstream:${id}`,label:`${definition.name} · 上游标识`,required:true,show},{key:`unit:${id}`,label:`${definition.name} · 计价单位`,type:'select',required:true,show,options:[...(['chat','embeddings','rerank'].includes(kind)?[option('tokens','每百万 Token')]:[]),...Object.entries(METER_UNITS).filter(([unit])=>kind!=='chat'&&(unit==='per_request'||unit===defaultUnit)).map(([unit,name])=>option(unit,name))]});
+        fields.push({key:`upstream:${id}`,label:'上游标识',required:true,show},{key:`unit:${id}`,label:'计价单位',type:'select',required:true,show,options:[...(['chat','embeddings','rerank'].includes(kind)?[option('tokens','每百万 Token')]:[]),...Object.entries(METER_UNITS).filter(([unit])=>kind!=='chat'&&(unit==='per_request'||unit===defaultUnit)).map(([unit,name])=>option(unit,name))]});
+        const nativeBase=mapping?.originalPricing?.baseline?.amounts,nativeCost=mapping?.originalPricing?.cost?.amounts;
+        const priceSuffix=(target:'baseline'|'cost')=>(v:FormValues)=>servicePriceCurrency(v,id,target);
+        for(const target of ['baseline','cost']as const)initial[servicePriceCurrencyKey(id,target)]=mapping?.originalPricing?.[target]?.currency??'CNY';
         initial[`unit:${id}`]=mapping?.meter?.unit??defaultUnit;
-        for(const [field,label] of [['input','输入'],['output','输出'],['cachedInput','缓存输入']]){fields.push({key:`${field}:${id}`,label:`${definition.name} · ${label}基准价（元 / 百万 Token）`,type:'number',step:'0.000001',show:token,help:'免费填 0；未知留空。'});initial[`${field}:${id}`]=mapping?.[`${field}Price` as 'inputPrice']?.toString()??'';}
-        fields.push(...(['inputPrice','outputPrice','cachedInputPrice'] as const).map((field,index)=>({key:`cost:${field}:${id}`,label:`${definition.name} · ${['输入','输出','缓存输入'][index]}成本价（元 / 百万 Token）`,type:'number' as const,required:true,show:token,group:`${definition.name} · 上游成本`,help:'必填，按供应商实际成本填写；免费填 0。'})));
-        for(const field of ['inputPrice','outputPrice','cachedInputPrice'] as const)initial[`cost:${field}:${id}`]=mapping?.costPrice?.[field]?.toString()??'';
-        for(const [field,label,help] of [['price','单位计费基准价（CNY）','免费填 0；未知留空。'],['costPrice','单位上游成本（CNY）','必填，与收费独立；免费填 0。'],['estimatedUnits','默认预占用量','上游未提供预估时使用。'],['maxUnits','单次最大用量','拒绝超出上限的请求。']]){fields.push({key:`meter:${field}:${id}`,label:`${definition.name} · ${label}`,type:'number',step:'0.000001',show:meter,required:field==='costPrice'||field==='estimatedUnits'||field==='maxUnits',help});initial[`meter:${field}:${id}`]=mapping?.meter?.[field as 'price']?.toString()??(field==='estimatedUnits'?'1':field==='maxUnits'?'1000':'');}
-        initial[`upstream:${id}`]=mapping?.upstreamModel??definition.modelId;fields.push(...limitFields(`mapping:${id}`,`${definition.name} · 模型入口保护`,show));Object.assign(initial,limitInitial(`mapping:${id}`,mapping?.limits));
+        fields[fields.length-1].onChange=(unit,v)=>unit===v[`unit:${id}`]?{}:{
+          [`input:${id}`]:'',[`output:${id}`]:'',[`cachedInput:${id}`]:'',
+          [`cost:inputPrice:${id}`]:'',[`cost:outputPrice:${id}`]:'',[`cost:cachedInputPrice:${id}`]:'',
+          [`meter:price:${id}`]:'',[`meter:costPrice:${id}`]:'',
+          [servicePriceCurrencyKey(id,'baseline')]:'CNY',[servicePriceCurrencyKey(id,'cost')]:'CNY',
+        };
+        for(const [field,label] of [['input','输入'],['output','输出'],['cachedInput','缓存输入']]){fields.push({key:`${field}:${id}`,label:`${label}基准价（元 / 百万 Token）`,group:'计费基准价',type:'number',step:'0.000001',show:token,suffixWhen:priceSuffix('baseline'),labelWhen:v=>`${label}基准价（${priceSuffix('baseline')(v)==='USD'?'美元':'元'} / 百万 Token）`,help:'免费填 0，未知留空。'}); const key=`${field}Price` as 'inputPrice'|'outputPrice'|'cachedInputPrice'; initial[`${field}:${id}`]=(nativeBase&&'inputPrice'in nativeBase?nativeBase[key]:mapping?.[key])?.toString()??'';}
+        fields.push(...(['inputPrice','outputPrice','cachedInputPrice'] as const).map((field,index)=>({key:`cost:${field}:${id}`,label:`${['输入','输出','缓存输入'][index]}成本价（元 / 百万 Token）`,type:'number' as const,required:true,show:token,group:'上游成本价',suffixWhen:priceSuffix('cost'),labelWhen:(v:FormValues)=>`${['输入','输出','缓存输入'][index]}成本价（${priceSuffix('cost')(v)==='USD'?'美元':'元'} / 百万 Token）`,help:'按供应商实际成本填写，免费填 0。'})));
+        for(const field of ['inputPrice','outputPrice','cachedInputPrice'] as const)initial[`cost:${field}:${id}`]=(nativeCost&&'inputPrice'in nativeCost?nativeCost[field]:mapping?.costPrice?.[field])?.toString()??'';
+        for(const [field,label,group,help] of [['price','单位计费基准价（CNY）','计费基准价','免费填 0，未知留空。'],['costPrice','单位上游成本（CNY）','上游成本价','按供应商实际成本填写，免费填 0。'],['estimatedUnits','默认预占用量','用量设置','上游未提供预估时使用。'],['maxUnits','单次最大用量','用量设置','拒绝超出上限的请求。']]){fields.push({key:`meter:${field}:${id}`,label,group,type:'number',step:'0.000001',show:meter,required:true,help,suffixWhen:field==='price'?priceSuffix('baseline'):field==='costPrice'?priceSuffix('cost'):undefined,labelWhen:field==='price'?v=>`单位计费基准价（${priceSuffix('baseline')(v)}）`:field==='costPrice'?v=>`单位上游成本（${priceSuffix('cost')(v)}）`:undefined});const native=field==='price'?nativeBase:field==='costPrice'?nativeCost:undefined;initial[`meter:${field}:${id}`]=(native&&'price'in native?native.price:mapping?.meter?.[field as 'price'])?.toString()??(field==='estimatedUnits'?'1':field==='maxUnits'?'1000':'');}
+        initial[`upstream:${id}`]=mapping?.upstreamModel??defaultUpstreamModel(definition,provider?.id??'openai-compatible');fields.push(...limitFields(`mapping:${id}`,'模型入口保护',show));Object.assign(initial,limitInitial(`mapping:${id}`,mapping?.limits));
+        const title=definition.name===definition.modelId?definition.name:`${definition.name} · ${definition.modelId}`;
+        const section:NonNullable<FieldSpec['section']>={id,title};
+        if(hasPermission(d.actor,'pricing.write')){
+          const quote=(v:FormValues)=>definition.referencePrices?.find(item=>item.providerId===v.providerId&&item.upstreamModel===String(v[`upstream:${id}`]).trim());
+          section.context=v=>serviceReferencePrice(quote(v),v,id);
+          section.groupContext=(group,v,apply)=>['计费基准价','上游成本价'].includes(group)?serviceReferenceGroup(quote(v),v,id,apply,group==='上游成本价'?'cost':'baseline'):null;
+        }
+        for(const field of fields.slice(start))field.section=section;
       }
       const priceField=(field:FieldSpec)=>/^(unit:|input:|output:|cachedInput:|cost:|meter:)/.test(field.key);
       const visibleFields=pricesOnly?fields.filter(priceField):hasPermission(d.actor,'pricing.write')?fields:fields.filter(field=>!priceField(field));
       edit(pricesOnly?'调整模型计价':existing?'编辑模型服务':'接入模型服务',visibleFields,initial,pricesOnly?'pricing.update':'save.service',v=>{
-        const payload={id:existing?.id,videoCancellation:v.cancelPath?{path:v.cancelPath,method:v.cancelMethod}:null,name:v.name,providerId:v.providerId,baseUrl:v.baseUrl,protocolPaths:{...(v.responsesPath?{responses:v.responsesPath}:{}),...(v.messagesPath?{messages:v.messagesPath}:{})},modalityPaths:Object.fromEntries(Object.keys(MODEL_KINDS).filter(k=>v[`path:${k}`]).map(k=>[k,v[`path:${k}`]])),credentialId:v.credentialMode==='inline'?existing?.credentialId??null:v.credentialMode==='managed'?v.credentialId||null:null,credentialRef:v.credentialMode==='environment'?v.credentialRef||null:null,credentialSecret:v.credentialMode==='inline'&&v.credentialSecret?String(v.credentialSecret):undefined,active:v.active==='yes',limits:readLimits('service',v),sharedCapacityId:v.sharedCapacityId||null,mappings:values(pricesOnly?initial.definitionIds:v.definitionIds).map(id=>{const metered=v[`unit:${id}`]!=='tokens';return {definitionId:id,upstreamModel:v[`upstream:${id}`],meter:metered&&v[`meter:price:${id}`]!==''?{unit:v[`unit:${id}`],price:Number(v[`meter:price:${id}`]),costPrice:v[`meter:costPrice:${id}`]===''?null:Number(v[`meter:costPrice:${id}`]),estimatedUnits:Number(v[`meter:estimatedUnits:${id}`]),maxUnits:Number(v[`meter:maxUnits:${id}`])}:null,costPrice:metered?null:readCostPrice(v,id),...(Object.fromEntries(['input','output','cachedInput'].map(k=>[k+'Price',metered?null:v[`${k}:${id}`]===''?null:Number(v[`${k}:${id}`])])) as Record<'inputPrice'|'outputPrice'|'cachedInputPrice',number|null>),limits:readLimits(`mapping:${id}`,v)};})};
-        if(pricesOnly)return {serviceId:existing!.id,mappings:payload.mappings.map(({definitionId,inputPrice,outputPrice,cachedInputPrice,costPrice,meter})=>({definitionId,inputPrice,outputPrice,cachedInputPrice,costPrice,meter}))};
-        if(!hasPermission(d.actor,'pricing.write'))payload.mappings=payload.mappings.map(mapping=>{const technical={...mapping} as Record<string,unknown>;for(const key of ['inputPrice','outputPrice','cachedInputPrice','costPrice','meter'])delete technical[key];return technical as typeof mapping;});
+        if(!pricesOnly&&values(v.definitionIds).some(id=>!modelOptions(String(v.providerId)).some(definition=>definition.id===id)))throw new Error('有模型未关联当前供应商，请重新选择。');
+        const payload={id:existing?.id,videoCancellation:v.cancelPath?{path:v.cancelPath,method:v.cancelMethod}:null,name:v.name,providerId:v.providerId,baseUrl:v.baseUrl,protocolPaths:{...(v.responsesPath?{responses:v.responsesPath}:{}),...(v.messagesPath?{messages:v.messagesPath}:{})},modalityPaths:Object.fromEntries(Object.keys(MODEL_KINDS).filter(k=>v[`path:${k}`]).map(k=>[k,v[`path:${k}`]])),credentialId:v.credentialMode==='inline'?existing?.credentialId??null:v.credentialMode==='managed'?v.credentialId||null:null,credentialRef:v.credentialMode==='keep'?retainedCredentialRef(v.providerId):null,credentialSecret:v.credentialMode==='inline'&&v.credentialSecret?String(v.credentialSecret):undefined,active:v.active==='yes',limits:readLimits('service',v),sharedCapacityId:v.sharedCapacityId||null,mappings:values(pricesOnly?initial.definitionIds:v.definitionIds).map(id=>{const metered=v[`unit:${id}`]!=='tokens';const priceCurrencies={baseline:servicePriceCurrency(v,id,'baseline'),cost:servicePriceCurrency(v,id,'cost')};const hadOriginal=existing?.mappings.find(mapping=>mapping.definitionId===id)?.originalPricing;return {definitionId:id,upstreamModel:v[`upstream:${id}`],...(hadOriginal||Object.values(priceCurrencies).includes('USD')?{priceCurrencies}:{}),meter:metered&&v[`meter:price:${id}`]!==''?{unit:v[`unit:${id}`],price:Number(v[`meter:price:${id}`]),costPrice:v[`meter:costPrice:${id}`]===''?null:Number(v[`meter:costPrice:${id}`]),estimatedUnits:Number(v[`meter:estimatedUnits:${id}`]),maxUnits:Number(v[`meter:maxUnits:${id}`])}:null,costPrice:metered?null:readCostPrice(v,id),...(Object.fromEntries(['input','output','cachedInput'].map(k=>[k+'Price',metered?null:v[`${k}:${id}`]===''?null:Number(v[`${k}:${id}`])])) as Record<'inputPrice'|'outputPrice'|'cachedInputPrice',number|null>),limits:readLimits(`mapping:${id}`,v)};})};
+        if(pricesOnly)return {serviceId:existing!.id,mappings:payload.mappings.map(({definitionId,inputPrice,outputPrice,cachedInputPrice,costPrice,meter,priceCurrencies})=>({definitionId,inputPrice,outputPrice,cachedInputPrice,costPrice,meter,...(priceCurrencies?{priceCurrencies}:{})}))};
+        if(!hasPermission(d.actor,'pricing.write'))payload.mappings=payload.mappings.map(mapping=>{const technical={...mapping} as Record<string,unknown>;for(const key of ['inputPrice','outputPrice','cachedInputPrice','costPrice','meter','priceCurrencies'])delete technical[key];return technical as typeof mapping;});
         return payload;
-      },'聊天模型探测 Chat / Responses / Messages；其他类型验证模型目录连通性，生成效果需实际调用验证。保存配置不会自动产生付费生成请求。历史调用按原快照结算。');
+      },pricesOnly?'价格变更仅用于新准入的请求。':'填写连接和凭据，选择模型并配置价格。保存后可在「模型服务」验证连接。');
     },
     pricing(existing:ModelService){this.service(existing,undefined,undefined,true);},
-    multiplier(existing:ModelDefinition){
-      edit('调整模型计费倍率',[{key:'billingMultiplier',label:'计费倍率',type:'number',step:'0.000001',required:true,help:'0–100，最多六位小数。仅影响新准入调用。'}],{billingMultiplier:String(existing.billingMultiplier??1)},'pricing.update',v=>({definitionId:existing.id,billingMultiplier:Number(v.billingMultiplier)}));
-    },
     pool(existing?:ModelPool){
       const occupied=new Set(d.pools.filter(p=>p.id!==existing?.id).flatMap(p=>p.entries.map(e=>e.serviceId)));
       const services=d.services.filter(s=>!occupied.has(s.id)||existing?.entries.some(e=>e.serviceId===s.id));
       const fields:FieldSpec[]=[{key:'name',label:'模型池名称',required:true},{key:'strategy',label:'路由策略',type:'select',required:true,options:Object.entries(ROUTING_STRATEGIES).map(([id,name])=>option(id,name))},{key:'failureThreshold',label:'连续故障隔离阈值（0 关闭）',type:'number',required:true,help:'已转发的上游错误、超时或部分失败；业务拒绝不计入。'},{key:'cooldownSeconds',label:'隔离时间（秒）',type:'number',required:true},
         {key:'serviceIds',label:'纳入的模型服务',type:'multiple',required:!existing,options:services.map(s=>option(s.id,`${s.name} · ${s.mappings.map(m=>d.definitions.find(def=>def.id===m.definitionId)?.name??m.definitionId).join('、')}${!s.active?' · 已停用':s.verification!=='passed'?' · 未通过验证':''}`)),help:services.length?'仅可选择未归属其他模型池的服务；同一模型可由多个服务共同承接请求。加入服务会纳入其当前提供的全部模型，默认暂不开放。':'没有未归属的模型服务。请先新建服务，或从原模型池移除所需服务。',create:{kind:'service',label:'新建模型服务并验证，完成后返回'}},
         ...limitFields('pool','模型池总保护')];
-      const initial:FormValues={strategy:existing?.routing?.strategy??'stable',failureThreshold:String(existing?.routing?.failureThreshold??0),cooldownSeconds:String(existing?.routing?.cooldownSeconds??30),id:existing?.id??'',name:existing?.name??'',serviceIds:[...new Set(existing?.entries.map(e=>e.serviceId)??[])],...limitInitial('pool',existing?.limits)};
+      const initial:FormValues={strategy:existing?(existing.routing?.strategy??'stable'):'',failureThreshold:String(existing?.routing?.failureThreshold??0),cooldownSeconds:String(existing?.routing?.cooldownSeconds??30),id:existing?.id??'',name:existing?.name??'',serviceIds:[...new Set(existing?.entries.map(e=>e.serviceId)??[])],...limitInitial('pool',existing?.limits)};
       for(const service of services)for(const mapping of service.mappings){
         const key=`open:${service.id}:${mapping.definitionId}`,entry=existing?.entries.find(e=>e.serviceId===service.id&&e.definitionId===mapping.definitionId);
         fields.push({key,label:`${service.name} · ${d.definitions.find(def=>def.id===mapping.definitionId)?.name??mapping.definitionId}`,type:'select',options:[option('no','已加入，暂不开放'),option('yes','开放使用')],show:v=>values(v.serviceIds).includes(service.id),group:'模型开放状态（按需调整）'});
@@ -331,6 +413,7 @@ export function makeEditors(d:PlatformSnapshot,run:RunCommand,open:(editor:Edito
     reject(approvalId:string){edit('驳回申请',[{key:'reason',label:'驳回意见',type:'textarea',required:true}],{reason:''},'approval.decide',v=>({id:approvalId,decision:'reject',reason:v.reason}));},
     keyStatus(keyId:string,status:string){edit(status==='revoked'?'吊销密钥':'调整密钥状态',[{key:'reason',label:'处理原因',type:'textarea',required:true}],{reason:''},'key.status',v=>({id:keyId,status,reason:v.reason}));},
     keysStatus(ids:string[],status:'disabled'|'revoked'){edit(`${status==='revoked'?'批量吊销':'批量停用'} ${ids.length} 把密钥`,[{key:'reason',label:'处理原因',type:'textarea',required:true}],{reason:''},'keys.status',v=>({ids,status,reason:v.reason}),status==='revoked'?'下一步核对完整对象清单。吊销后无法恢复；需要继续接入时重新签发。':'下一步核对完整对象清单。停用后不接受新调用，需要时可逐把恢复；不改变用途额度。');},
+    settlementRate(){edit('模型结算汇率',[{key:'yuanPerDollar',label:'1 美元折合人民币元',type:'number',step:'0.000001',help:'填写企业确认的结算汇率。新保存或修改的美元价格采用这个汇率，已保存价格与历史结算保留原汇率。'}],{yuanPerDollar:d.settings.yuanPerDollar?.toString()??''},'settings.update',v=>({yuanPerDollar:String(v.yuanPerDollar).trim()===''?null:Number(v.yuanPerDollar)}));},
     workspaceName(){edit('调整企业工作区名称',[{key:'name',label:'工作区显示名称',required:true,help:'最多 100 个字符。显示在登录后的页面顶部。'}],{name:d.settings.name},'settings.update',v=>{const name=String(v.name).trim();if(!name)throw new Error('请输入工作区名称，不能只填写空格。');if(name.length>100)throw new Error('工作区名称最多 100 个字符。');return {name};},'修改工作区展示名称，现有组织、账号和额度保留。');},
     defaults(){edit('默认模型池',[{key:'personalDefaultPoolId',label:'新个人方案默认池',type:'select',options:d.pools.map(p=>option(p.id,p.name))},{key:'projectDefaultPoolId',label:'新项目默认池',type:'select',options:d.pools.map(p=>option(p.id,p.name))}],{personalDefaultPoolId:d.settings.personalDefaultPoolId??'',projectDefaultPoolId:d.settings.projectDefaultPoolId??''},'settings.update',v=>({...v}),'仅影响后续新建或审批预填，不迁移已有权益，不发放资金。');},
     defaultLimits(){edit('企业默认使用保护',limitFields('defaults','默认保护方式'),limitInitial('defaults',d.settings.limits),'settings.update',v=>({limits:readLimits('defaults',v)}),'各适用对象分别继承默认值；主体、模型池、服务、模型入口和共享容量的计数范围不同，请按实际服务容量配置。');},

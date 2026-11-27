@@ -13,6 +13,8 @@ export const BUILTIN_PROVIDERS:readonly ModelProvider[]=[
   {id:'openai-compatible',name:'OpenAI 兼容服务',description:'兼容接口与自建推理服务；按实际模型能力配置。',baseUrl:'',adapter:'openai',kinds:['chat','embeddings','rerank','image','asr','tts','video'],active:true},
   {id:'openai',name:'OpenAI',description:'官方对话、向量、图像、语音及视频接口。',baseUrl:'https://api.openai.com/v1',adapter:'openai',kinds:['chat','embeddings','image','asr','tts','video'],active:true},
   {id:'deepseek',name:'DeepSeek',description:'官方 OpenAI 兼容对话接口。',baseUrl:'https://api.deepseek.com',adapter:'openai',kinds:['chat'],active:true},
+  {id:'zhipu',name:'智谱 GLM',description:'智谱开放平台的 OpenAI 兼容对话接口。',baseUrl:'https://open.bigmodel.cn/api/paas/v4',adapter:'openai',kinds:['chat'],active:true},
+  {id:'kimi',name:'Kimi（月之暗面）',description:'Kimi 中国大陆开放平台的 OpenAI 兼容对话接口。',baseUrl:'https://api.moonshot.cn/v1',adapter:'openai',kinds:['chat'],active:true},
   {id:'siliconflow',name:'硅基流动',description:'多类型兼容接口；具体模型与参数以实际服务为准。',baseUrl:'https://api.siliconflow.cn/v1',adapter:'openai',kinds:['chat','embeddings','rerank','image','asr','tts'],active:true},
   {id:'cohere',name:'Cohere',description:'原生 Rerank 接口。',baseUrl:'https://api.cohere.com/v2',adapter:'cohere',kinds:['rerank'],active:true},
   {id:'jina',name:'Jina AI',description:'Embedding 与 Rerank 接口。',baseUrl:'https://api.jina.ai/v1',adapter:'openai',kinds:['embeddings','rerank'],active:true},

@@ -41,6 +41,7 @@ function authorizePricing(state:WorkspaceState,actor:Member,command:PlatformComm
   const service=state.services.find(item=>item.id===payload.id);
   for (const mapping of payload.mappings as Record<string,unknown>[]) {
     const current=service?.mappings.find(item=>item.definitionId===mapping.definitionId);
+    if(mapping.priceCurrencies!==undefined)operator(actor,'pricing.write');
     for (const field of ['inputPrice','outputPrice','cachedInputPrice','costPrice','meter'] as const) {
       if (mapping[field]!==undefined && !isDeepStrictEqual(mapping[field]??null,current?.[field]??null)) {
         operator(actor,'pricing.write');
