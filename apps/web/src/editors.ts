@@ -5,6 +5,7 @@ import { limitFields,limitInitial,readLimits } from './limit-fields';
 import { organizationPath,organizationTree } from './organizations';
 import {approvalFormContext,approvalLabels} from './approval-presentation';
 import {availablePlanModels} from './model-readiness';
+import {capacityKeyFor} from '@ai-gateway/contracts';
 import {memberLabel} from './person-identity';
 import type {PersonScope} from '@ai-gateway/contracts';
 import {OFFICIAL_MODEL_PRESETS,OFFICIAL_MODEL_REFERENCE_PRICES,officialModelPresetId,type OfficialModelPreset} from '@ai-gateway/contracts';
@@ -63,7 +64,7 @@ export function makeEditors(d:PlatformSnapshot,run:RunCommand,open:(editor:Edito
         validateService(v);
         if(!values(v.definitionIds).length)throw new Error('请选择至少一个提供的模型。');
       }
-      if(type==='save.pool'&&fieldSpecs.some(f=>f.key==='serviceIds'&&f.required)&&!values(v.serviceIds).length)throw new Error('请选择至少一个未归属其他模型池的模型服务。');
+      if(type==='save.pool'&&fieldSpecs.some(f=>f.key==='serviceIds'&&f.required)&&!values(v.serviceIds).length)throw new Error('请选择至少一个模型服务。');
       return transform(v);
     };
     const guided=type==='save.service'||type==='pricing.update'&&'definitionIds'in initial||type==='save.pool'&&!initial.id;
@@ -303,12 +304,26 @@ export function makeEditors(d:PlatformSnapshot,run:RunCommand,open:(editor:Edito
     },
     pricing(existing:ModelService){this.service(existing,undefined,undefined,true);},
     pool(existing?:ModelPool){
-      const occupied=new Set(d.pools.filter(p=>p.id!==existing?.id).flatMap(p=>p.entries.map(e=>e.serviceId)));
-      const services=d.services.filter(s=>!occupied.has(s.id)||existing?.entries.some(e=>e.serviceId===s.id));
+      /* A source may serve several pools; the wizard lists every service and only reports where else it is used. */
+      const services=d.services;
+      const usedBy=(serviceId:string)=>d.pools.filter(pool=>pool.id!==existing?.id&&pool.entries.some(entry=>entry.serviceId===serviceId)).map(pool=>pool.name);
       const fields:FieldSpec[]=[{key:'name',label:'模型池名称',required:true},{key:'strategy',label:'路由策略',type:'select',required:true,options:Object.entries(ROUTING_STRATEGIES).map(([id,name])=>option(id,name))},{key:'failureThreshold',label:'连续故障隔离阈值（0 关闭）',type:'number',required:true,help:'已转发的上游错误、超时或部分失败；业务拒绝不计入。'},{key:'cooldownSeconds',label:'隔离时间（秒）',type:'number',required:true},
-        {key:'serviceIds',label:'纳入的模型服务',type:'multiple',required:!existing,options:services.map(s=>option(s.id,`${s.name} · ${s.mappings.map(m=>d.definitions.find(def=>def.id===m.definitionId)?.name??m.definitionId).join('、')}${!s.active?' · 已停用':s.verification!=='passed'?' · 未通过验证':''}`)),help:services.length?'仅可选择未归属其他模型池的服务；同一模型可由多个服务共同承接请求。加入服务会纳入其当前提供的全部模型，默认暂不开放。':'没有未归属的模型服务。请先新建服务，或从原模型池移除所需服务。',create:{kind:'service',label:'新建模型服务并验证，完成后返回'}},
+        {key:'serviceIds',label:'纳入的模型服务',type:'multiple',required:!existing,options:services.map(s=>option(s.id,`${s.name} · ${s.mappings.map(m=>d.definitions.find(def=>def.id===m.definitionId)?.name??m.definitionId).join('、')}${!s.active?' · 已停用':s.verification!=='passed'?' · 未通过验证':''}${usedBy(s.id).length?` · 同时用于 ${usedBy(s.id).join('、')}`:''}`)),help:services.length?'同一个服务（同一个模型）可以同时出现在多个模型池，用于不同场景；每个池各自维护开放范围与容量保证。加入服务会纳入其当前提供的全部模型，默认暂不开放。':'还没有模型服务。请先新建服务并完成验证。',create:{kind:'service',label:'新建模型服务并验证，完成后返回'}},
         ...limitFields('pool','模型池总保护')];
       const initial:FormValues={strategy:existing?(existing.routing?.strategy??'stable'):'',failureThreshold:String(existing?.routing?.failureThreshold??0),cooldownSeconds:String(existing?.routing?.cooldownSeconds??30),id:existing?.id??'',name:existing?.name??'',serviceIds:[...new Set(existing?.entries.map(e=>e.serviceId)??[])],...limitInitial('pool',existing?.limits)};
+      /* One guarantee row per cost source: a pool may hold sources from several upstreams, each with its own share. */
+      const capacityKeys=[...new Set(services.map(service=>capacityKeyFor(service)))];
+      const capacityLabel=(key:string)=>key.startsWith('shared:')?`共享容量 ${d.sharedCapacities?.find(group=>group.id===key.slice(7))?.name??key.slice(7)}`:`独立来源 ${d.services.find(service=>service.id===key.slice(8))?.name??key.slice(8)}`;
+      const selectedKeys=(v:FormValues)=>[...new Set(services.filter(service=>values(v.serviceIds).includes(service.id)).map(service=>capacityKeyFor(service)))];
+      for(const key of capacityKeys){
+        const previous=existing?.capacities?.find(share=>share.key===key);
+         fields.push({key:`share:${key}:tier`,label:`${capacityLabel(key)} · 容量策略`,type:'select',group:'容量保证（按成本源）',options:[option('shared','默认 · 无保证份额'),option('burst','无保证 · 只用剩余额度'),option('reserved','有保证份额')],show:v=>selectedKeys(v).includes(key),help:'策略从下一分钟窗口生效。此前已预占的并发仍计入原池，直到释放。'});
+        initial[`share:${key}:tier`]=previous?.tier??'shared';
+        for(const metric of ['rpm','tpm','concurrency'] as const){
+          fields.push({key:`share:${key}:${metric}`,label:`${capacityLabel(key)} · ${metric==='rpm'?'每分钟请求保证':metric==='tpm'?'每分钟 Token 保证':'并发保证'}`,type:'number',group:'容量保证（按成本源）',show:v=>selectedKeys(v).includes(key)&&v[`share:${key}:tier`]==='reserved',help:'保证之和不得超过该成本源的可用总量；留空表示该指标不设保证。'});
+          initial[`share:${key}:${metric}`]=String(previous?.guarantee?.[metric]??'');
+        }
+      }
       for(const service of services)for(const mapping of service.mappings){
         const key=`open:${service.id}:${mapping.definitionId}`,entry=existing?.entries.find(e=>e.serviceId===service.id&&e.definitionId===mapping.definitionId);
         fields.push({key,label:`${service.name} · ${d.definitions.find(def=>def.id===mapping.definitionId)?.name??mapping.definitionId}`,type:'select',options:[option('no','已加入，暂不开放'),option('yes','开放使用')],show:v=>values(v.serviceIds).includes(service.id),group:'模型开放状态（按需调整）'});
@@ -320,8 +335,12 @@ export function makeEditors(d:PlatformSnapshot,run:RunCommand,open:(editor:Edito
         const entries=selected.flatMap(service=>service.mappings.map(mapping=>{
           return {definitionId:mapping.definitionId,serviceId:service.id,weight:Number(v[`weight:${service.id}:${mapping.definitionId}`]),priority:Number(v[`priority:${service.id}:${mapping.definitionId}`]),open:v[`open:${service.id}:${mapping.definitionId}`]==='yes'};
         }));
-        return {id:existing?.id,name:v.name,routing:{strategy:v.strategy,failureThreshold:Number(v.failureThreshold),cooldownSeconds:Number(v.cooldownSeconds)},limits:readLimits('pool',v),entries};
-      },'按模型服务组织模型池，每个服务只能归属一个模型池。同一模型的多个已开放服务共同分流；服务容量仍受池、用户与共享容量保护约束。跟随模式的权益会同步开放范围；指定模式不自动扩大。变更不会转移任何资金。');
+        const capacities=selectedKeys(v).map(key=>{
+          const tier=String(v[`share:${key}:tier`]??'shared'),guarantee=Object.fromEntries((['rpm','tpm','concurrency'] as const).filter(metric=>v[`share:${key}:${metric}`]!==''&&v[`share:${key}:${metric}`]!==undefined).map(metric=>[metric,Number(v[`share:${key}:${metric}`])]));
+          return {key,tier,...(tier==='reserved'?{guarantee}:{})};
+        }).filter(share=>share.tier!=='shared');
+        return {id:existing?.id,name:v.name,routing:{strategy:v.strategy,failureThreshold:Number(v.failureThreshold),cooldownSeconds:Number(v.cooldownSeconds)},limits:readLimits('pool',v),entries,capacities};
+      },'同一服务可以加入多个池，各池按自己的开放范围和保证份额使用共享容量。跟随模式的权益会同步开放范围。');
     },
     sharedCapacity(existing?:SharedCapacity,identifier?:string){
       const registered=d.sharedCapacities??[],unregistered=[...new Set(d.services.flatMap(service=>service.sharedCapacityId?[service.sharedCapacityId]:[]))].filter(id=>!registered.some(capacity=>capacity.id===id));

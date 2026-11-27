@@ -3,6 +3,7 @@ import {saveWebhookChannel,retryWebhook} from './webhook-notifications';
 import {quotaExpiry} from './validation';
 import {changeQuota} from './quota-changes';
 import {resourceAction} from './resource-actions';
+import {assertCapacityConfiguration} from '../store/capacity-isolation';
 import {QUOTA_FOREVER,type Application} from '@ai-gateway/contracts';
 import { BadRequestException, ConflictException, ForbiddenException } from '@nestjs/common';
 import { randomBytes } from 'node:crypto';
@@ -39,7 +40,11 @@ export function prepareSettings(s:WorkspaceState,p:Record<string,unknown>){
     if(rate!==null&&(typeof rate!=='number'||!Number.isFinite(rate)||rate<0.000001||rate>10000||Math.abs(rate*1e6-Math.round(rate*1e6))>0.001))throw new BadRequestException('美元结算汇率须大于 0，最多六位小数，且不超过 10000。');
     candidate.yuanPerDollar=rate;
   }
-  if('limits'in p){if(!p.limits||typeof p.limits!=='object'||Array.isArray(p.limits))throw new BadRequestException('usage limits are required');candidate.limits=limits(p.limits);}
+  if('limits'in p){
+    if(!p.limits||typeof p.limits!=='object'||Array.isArray(p.limits))throw new BadRequestException('usage limits are required');
+    candidate.limits=limits(p.limits);
+    assertCapacityConfiguration({...s,settings:candidate});
+  }
   return candidate;
 }
 

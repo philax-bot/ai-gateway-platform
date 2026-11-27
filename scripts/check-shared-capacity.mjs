@@ -1,10 +1,10 @@
-// P0 acceptance for explicit shared capacity limits on a real PostgreSQL workspace:
-// two services share one registered group, spend one budget, and the next call is rate limited.
+// Exercise shared limits and scheduled guarantees using the formal commands in an isolated PostgreSQL schema.
 import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
 import {readFileSync} from 'node:fs';
 import {createHash,randomUUID} from 'node:crypto';
 import {resolve} from 'node:path';
+import {setTimeout as wait} from 'node:timers/promises';
 import {sharedCapacityLimits} from '../packages/contracts/dist/index.js';
 
 const require=createRequire(resolve('apps/control-plane/package.json'));
@@ -27,6 +27,14 @@ try{
   const repo=new WorkspaceRepository(store);await repo.initialize();
   const platform=new PlatformService(repo,store);
   const identity=(await store.getDemoCredential('local-employee-key')).identity;
+  const dbTime=async()=>Date.parse((await store.capacityCounters([])).collectedAt);
+  const waitForBoundary=async at=>{
+    for(let now=await dbTime();now<at;now=await dbTime())await wait(Math.min(1000,at-now+10));
+  };
+  const leaveTimeInWindow=async()=>{
+    const now=await dbTime(),end=Math.floor(now/60000)*60000+60000;
+    if(end-now<10000)await waitForBoundary(end);
+  };
   // Two model services behind one real upstream quota; every other boundary is explicitly unbounded,
   // so the shared capacity limit is the only thing that can refuse the third call.
   await repo.transact(async tx=>{
@@ -69,6 +77,7 @@ try{
     }
     return {requestId,idempotencyKey:randomUUID(),identity,purpose:'personal',modelId:'test-model',mode:'chat',policyVersion:'shared-capacity-check'};
   }
+  await leaveTimeInWindow();
   const first=await store.authorize(input(firstServiceId)),second=await store.authorize(input(secondServiceId)),third=await store.authorize(input());
   check(first.decision==='allow'&&first.admission?.route?.serviceId===firstServiceId,'the first service spends one request from the shared budget');
   check(second.decision==='allow'&&second.admission?.route?.serviceId===secondServiceId,'the second service spends the other request from the shared budget');
@@ -110,6 +119,61 @@ try{
   check(stopped.services[0].sharedCapacityId===group&&stoppedRow?.name==='DeepSeek 官方','stopping keeps the group, its name and its service references');
   const fallback=await store.authorize(input(firstServiceId));
   check(fallback.decision==='allow'&&fallback.admission?.route?.serviceId===firstServiceId,'the original service can admit a new request after its group falls back to the enterprise defaults');
+  const save=async(type,payload)=>{
+    const cmd={type,payload,idempotencyKey:randomUUID()},preview=await platform.preview(operator,cmd);
+    const {result}=await platform.execute(operator,{...cmd,previewToken:preview.previewToken});
+    return {preview,result};
+  };
+  // Both pools reference the identical service and mapping through the public save path.
+  const groupKey='shared:guarantee',hardScope=`org-demo:${groupKey}`;
+  await save('save.shared-capacity',{identifier:'guarantee',name:'Guarantee source',limits:{mode:'custom',rpm:100,concurrency:10}});
+  const source=(await repo.read()).services.find(service=>service.id===firstServiceId);
+  await save('save.service',{...source,sharedCapacityId:'guarantee'});
+  const poolDraft=(name)=>({name,entries:[{definitionId:source.mappings[0].definitionId,serviceId:firstServiceId,open:true}],limits:{mode:'none'}});
+  const {result:prodPool}=await save('save.pool',poolDraft('生产池'));
+  const {result:testPool}=await save('save.pool',poolDraft('测试池'));
+  check(prodPool.id!==testPool.id&&prodPool.entries[0].serviceId===testPool.entries[0].serviceId
+    &&prodPool.entries[0].definitionId===testPool.entries[0].definitionId,'formal pool commands bind the same service and model in both pools');
+  const bind=poolId=>repo.transact(async tx=>{
+    const entitlement=tx.state.entitlements.find(item=>item.id==='shared-entitlement');
+    entitlement.range={poolId,mode:'follow',definitionIds:[]};entitlement.planSnapshot.range=entitlement.range;
+  });
+  const spend=async n=>{
+    let allowed=0;
+    for(let index=0;index<n;index++)if((await store.authorize(input())).decision==='allow')allowed++;
+    return allowed;
+  };
+  const policy=(pool,guarantee)=>save('save.pool',{...poolDraft(pool.name),id:pool.id,capacities:[{key:groupKey,tier:'reserved',guarantee}]});
+  await bind(testPool.id);
+  await leaveTimeInWindow();
+  check(await spend(5)===5,'legacy calls are active before the first policy is saved');
+  const {result:prodPolicy}=await policy(prodPool,{rpm:60,concurrency:4});
+  const {result:testPolicy}=await policy(testPool,{rpm:10});
+  const activation=prodPolicy.capacities[0].effectiveFrom;
+  check(activation===testPolicy.capacities[0].effectiveFrom&&await dbTime()<Date.parse(activation),'both policies are pending for the same next database window');
+  console.log('Waiting for the scheduled capacity window (up to one minute)');
+  await waitForBoundary(Date.parse(activation));
+  const testScope=`org-demo:capacity-pool:${groupKey}:${testPool.id}`,prodScope=`org-demo:capacity-pool:${groupKey}:${prodPool.id}`;
+  check((await store.capacityCounters([testScope])).rows[0].active===5,'old reservations count in their original pool at activation');
+  check(await spend(1)===1,'test can use the one remaining unreserved concurrency slot');
+  const concurrency=(await store.authorize(input())).capacity;
+  check(concurrency?.kind==='concurrency_full'&&concurrency.retryAt===undefined,'occupied concurrency has a distinct retry condition without a minute reset');
+  await bind(prodPool.id);
+  check(await spend(4)===4,'production can still use its four concurrent slots');
+  await save('save.shared-capacity',{id:'guarantee',name:'Guarantee source',limits:{mode:'custom',rpm:100,concurrency:200}});
+  await bind(testPool.id);
+  check(await spend(39)===39,'the test pool spends its 10 guarantee plus the 30 contended RPM including its first request');
+  const windowDenial=(await store.authorize(input())).capacity;
+  check(windowDenial?.kind==='window_exhausted'&&windowDenial.scopeId===testScope&&windowDenial.retryAfterSeconds>0,'the 41st test request has a minute-window retry hint');
+  const {result:next}=await policy(prodPool,{rpm:50,concurrency:4});
+  check(next.capacities[0].previous?.guarantee?.rpm===60,'editing a live policy freezes the old guarantee for the rest of the window');
+  check((await store.authorize(input())).capacity?.kind==='window_exhausted','editing production does not give its current share to test');
+  await bind(prodPool.id);
+  check(await spend(56)===56,'production still receives its full 60 RPM including its four prior requests');
+  check((await store.authorize(input())).reasonCode==='rate_limited','the hard source cap remains authoritative');
+  const perPool=await store.capacityCounters([testScope,prodScope,hardScope]);
+  const spentOn=scope=>perPool.rows.find(row=>row.scopeId===scope)?.requests??0;
+  check(spentOn(testScope)===40&&spentOn(prodScope)===60&&spentOn(hardScope)===100,'final counters agree in the same database window');
   console.log(`PASS ${checks} shared capacity assertions (isolated PostgreSQL; no model requests)`);
 }catch(error){console.error(error instanceof assert.AssertionError||error?.message?.startsWith('CHECK:')?error.message:'Shared capacity check failed; private database details are not logged.');process.exitCode=1;}
 finally{

@@ -11,14 +11,14 @@ import {guardrailPolicy,prepareGuardrailPolicy,checkGuardrail,type SafetyQuery} 
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, Optional, ServiceUnavailableException, UnauthorizedException } from '@nestjs/common';
 import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import type { ApplicationDetail, ApprovalDetail, AuthorizeRequest, CallErrorQuery, CallQuery, ModelRange, ModelService, PlatformCommand, ProjectDetail, PurposeView, ReasonCode, ReconciliationRequest, RequestLimitDiagnostic, UsageLimits, VerificationRun, WorkspaceState } from '@ai-gateway/contracts';
-import { modelProtocols,protocolUrl,estimateChatInput,isRequestReference,summarizeVerification,effectiveUsageLimits,sharedCapacityLimits } from '@ai-gateway/contracts';
+import { modelProtocols,protocolUrl,estimateChatInput,isRequestReference,summarizeVerification,effectiveUsageLimits,sharedCapacityLimits,poolCapacityShare,type PoolCapacityImpact,type PoolCapacityShare } from '@ai-gateway/contracts';
 import { admissionOptionsForBatch, admissionDenialMessage } from '../store/admission';
 import { reconciliationCalculation } from '../store/accounting';
 import { DemoStore } from '../store/demo.store';
 import { WorkspaceRepository } from './workspace.repository';
-import { activeMember, availableModels, hash, now, operator, pick, range } from './validation';
+import { activeMember, availableModels, hash, limits, now, operator, pick, range } from './validation';
 import { businessDenial, canApprove, futureGrantStatus,manager, memberModels, newId, owner, publicMember, publicKey, syncResources, valid } from './domain';
-import { memberCandidate,memberImportRows,prepareSharedCapacity,resourceAction,ruleCandidate,serviceSharedCapacityId } from './resource-actions';
+import { assertServiceCapacityChange,memberCandidate,memberImportRows,prepareSharedCapacity,resourceAction,ruleCandidate,serviceSharedCapacityId } from './resource-actions';
 import { prepareApprovalRepair,prepareDistribution,prepareSettings,workflowAction } from './workflow-actions';
 import { automaticMatches } from './automatic-onboarding';
 import { prepareOrganizationChange } from './organization-changes';
@@ -28,6 +28,7 @@ import {prepareKeyStatus} from './key-status';
 import {prepareRetention,requestedRetention,retentionPolicy} from './retention';
 import {auditObjectId,describeAudit,queryAudit} from './audit-query';
 import { prepareEntitlementMigration } from './entitlement-migration';
+import { assertCapacityConfiguration,capacityTotal,preparePoolCapacities } from '../store/capacity-isolation';
 import {hasPermission,hasOperationsAccess} from '@ai-gateway/contracts';
 import { probeModelCatalog, probeProtocol, verificationMappingSnapshots, verificationPrice } from './verification';
 import {HigressProvider} from '../gateway/higress.provider';
@@ -344,9 +345,12 @@ export class PlatformService {
         before:generated?'尚未登记':describe(sharedCapacityLimits(s.sharedCapacities,capacity.id)),after:describe(sharedCapacityLimits([capacity],capacity.id)),
         appliesTo:capacity.active?'保存后，该组的新准入按此上限判定，已预占请求继续使用原计数作用域。':'停用后该组回落为继承企业默认保护，保留原分组计数与服务引用。'};
     }
+    let capacityWindow:number|undefined;
+    const previewTime=Date.now();
     if(c.type==='save.service'){
       const existing=s.services.find(service=>service.id===p.id),beforeId=existing?.sharedCapacityId??null;
       const afterId=serviceSharedCapacityId(s,p.sharedCapacityId,beforeId);
+      if(existing)assertServiceCapacityChange(s,existing.id,afterId,limits(p.limits));
       if(beforeId!==afterId){
         const label=(id:string|null)=>{
           if(!id)return '不共用共享容量';
@@ -365,17 +369,48 @@ export class PlatformService {
         return {name:s.definitions.find(d=>d.id===definitionId)?.name??definitionId,before:describe(previous),after:describe(next)};
       });
       if(p.routing)(impact.modelChanges as {name:string;before:string;after:string}[]).unshift({name:'路由策略',before:JSON.stringify(s.pools.find(pool=>pool.id===p.id)?.routing??{strategy:'stable',failureThreshold:0,cooldownSeconds:30}),after:JSON.stringify(p.routing)});
+      /* Capacity policy is validated here and again inside the transaction: the operator must see when it binds. */
+      const previous=s.pools.find(pool=>pool.id===p.id);
+      const nextShares=preparePoolCapacities(s,previous?.id??null,p.capacities,after,previewTime);
+      const nextPool={id:previous?.id??newId('preview-pool'),name:String(p.name??'模型池'),entries:after,limits:limits(p.limits),capacities:nextShares};
+      const draft={...s,pools:[...s.pools.filter(pool=>pool.id!==nextPool.id),nextPool]};
+      assertCapacityConfiguration(draft,previewTime);
+      if(nextShares.length||previous?.capacities?.length)capacityWindow=Math.floor(previewTime/60000);
+      const describe=(share:PoolCapacityShare|undefined)=>{
+        if(!share||share.tier==='shared')return '无保证份额';
+        if(share.tier==='burst')return '只用可争用额度';
+        return ([['rpm','RPM'],['tpm','TPM'],['concurrency','并发']] as const).flatMap(([metric,label])=>share.guarantee?.[metric]===undefined?[]:[`${label} ${share.guarantee[metric]}`]).join(' · ');
+      };
+      impact.poolCapacities=nextShares.map(share=>{
+        const at=Math.max(previewTime,Date.parse(share.effectiveFrom??'')||0),total=capacityTotal(s,share.key);
+        const metrics=(['rpm','tpm','concurrency'] as const).flatMap(metric=>{
+          const cap=total?.[metric];
+          if(cap===undefined)return [];
+          const reserved=draft.pools.reduce((sum,pool)=>{
+            const policy=poolCapacityShare(pool,share.key,at);
+            return sum+(policy?.tier==='reserved'?policy.guarantee?.[metric]??0:0);
+          },0);
+          return [{metric,total:cap,reserved,contendable:Math.max(0,cap-reserved)}];
+        });
+        const rpm=metrics.find(row=>row.metric==='rpm');
+        const name=share.key.startsWith('shared:')?s.sharedCapacities?.find(group=>group.id===share.key.slice(7))?.name:s.services.find(service=>service.id===share.key.slice(8))?.name;
+        return {key:share.key,name:name??share.key,tier:share.tier,before:describe(previous&&poolCapacityShare(previous,share.key,previewTime)),after:describe(share),metrics,
+          reservedRpm:rpm?.reserved??0,totalRpm:rpm?.total??null,contendableRpm:rpm?.contendable??null,
+          effectiveFrom:share.effectiveFrom??null,
+          note:'策略在窗口边界切换。切换前已在途的并发预占继续按原分组和原池计量，直到释放。'} satisfies PoolCapacityImpact & {reservedRpm:number;totalRpm:number|null;contendableRpm:number|null};
+      });
     }
     if(c.type==='save.organization')impact={...impact,...prepareOrganizationChange(s,p).impact};
-    const payload=Buffer.from(JSON.stringify({actorId,revision:s.revision,fingerprint:hash(JSON.stringify([c.type,c.payload])),expires:Date.now()+600000})).toString('base64url');
+    const payload=Buffer.from(JSON.stringify({actorId,revision:s.revision,fingerprint:hash(JSON.stringify([c.type,c.payload])),expires:Date.now()+600000,capacityWindow})).toString('base64url');
     const signature=createHmac('sha256',this.previewSecret).update(payload).digest('hex');
     return {impact,revision:s.revision,previewToken:`${payload}.${signature}`};
   }
-  private verifyPreview(c:PlatformCommand,actorId:string,revision:number){
+  private verifyPreview(c:PlatformCommand,actorId:string,revision:number,commandTime:number){
     const [payload,signature]=String(c.previewToken??'').split('.');
     if(!payload||signature!==createHmac('sha256',this.previewSecret).update(payload).digest('hex'))throw new ConflictException('impact preview required');
     let data;try{data=JSON.parse(Buffer.from(payload,'base64url').toString());}catch{throw new ConflictException('invalid impact preview');}
-    if(data.actorId!==actorId||data.revision!==revision||data.expires<Date.now()||data.fingerprint!==hash(JSON.stringify([c.type,c.payload])))throw new ConflictException('preview is stale; preview the current state again');
+    if(data.actorId!==actorId||data.revision!==revision||data.expires<commandTime||data.fingerprint!==hash(JSON.stringify([c.type,c.payload]))
+      || data.capacityWindow!==undefined&&data.capacityWindow!==Math.floor(commandTime/60000))throw new ConflictException('preview is stale; preview the current state again');
   }
 
   async execute(actorId:string,c:PlatformCommand){
@@ -388,14 +423,15 @@ export class PlatformService {
         authorizeCommand(s,actor,c);
         if(prior)return {result:prior.result,replayed:true,revision:s.revision};
         if(c.expectedRevision!==undefined&&c.expectedRevision!==s.revision)throw new ConflictException('workspace changed; reload before saving');
-        if(this.needsPreview(c)||c.type==='save.service'&&c.previewToken)this.verifyPreview(c,actorId,s.revision);
+        const commandTime=Date.now();
+        if(this.needsPreview(c)||c.type==='save.service'&&c.previewToken)this.verifyPreview(c,actorId,s.revision,commandTime);
         const actorName=actor.name;
         let result:unknown;
         if(c.type==='guardrail.update'){result=s.guardrail=this.prepareSafety(s,c.payload,actorId);}
         else if(c.type==='usage.reconcile'){operator(actor,'finance.write');
           // SAFETY: execute() has already verified the signed preview; reconcile revalidates the payload shape.
           result=await tx.reconcile({...c.payload,idempotencyKey:c.idempotencyKey,actorId} as unknown as ReconciliationRequest);}
-        else result=c.type.startsWith('save.')||c.type==='import.members'||c.type==='pricing.update'||c.type==='delete.provider'?await resourceAction(tx,actor,c.type,c.payload):await workflowAction(tx,actor,c.type,c.payload);
+        else result=c.type.startsWith('save.')||c.type==='import.members'||c.type==='pricing.update'||c.type==='delete.provider'?await resourceAction(tx,actor,c.type,c.payload,commandTime):await workflowAction(tx,actor,c.type,c.payload);
         await syncResources(tx);
         const detail=safeResult(result);
         const audit={id:newId('audit'),actorId,actorName,action:c.type,objectId:auditObjectId(c,result),reason:String(c.payload.reason??''),createdAt:now(),detail:detail&&typeof detail==='object'&&!Array.isArray(detail)?detail:{}};

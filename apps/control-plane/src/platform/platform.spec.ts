@@ -49,14 +49,16 @@ describe('persistent business domain and ledger invariants',()=>{
     expect(saved.verification).toBe('unverified');
   });
 
-  it('keeps service membership exclusive even for closed entries, and releases removed services',async()=>{
+  it('lets one source serve several pools while still rejecting duplicate pairs inside one pool',async()=>{
+    // A source record is not an exclusive claim: the same (service, model) may back several pools.
     const entry={definitionId:'definition-test-model',serviceId:'service-local-test',open:false};
-    await expect(command('save.pool',{name:'重复池',entries:[entry]})).rejects.toThrow('已归属');
-    await command('save.pool',{id:'pool-local-test',name:'原池',entries:[entry]});
-    await command('save.pool',{id:'pool-local-test',name:'原池',entries:[]});
     const created=await command('save.pool',{name:'新池',entries:[entry]});
     expect(created.entries).toEqual([entry]);
-    await expect(command('save.pool',{id:'pool-local-test',name:'原池',entries:[entry]})).rejects.toThrow('已归属');
+    await command('save.pool',{id:'pool-local-test',name:'原池',entries:[entry]});
+    const shared=await command('save.pool',{name:'共用来源池',entries:[entry]});
+    expect(shared.entries).toEqual([entry]);
+    expect((await command('save.pool',{id:'pool-local-test',name:'原池',entries:[]})).entries).toEqual([]);
+    await expect(command('save.pool',{name:'重复项',entries:[entry,entry]})).rejects.toThrow('duplicate service model');
   });
 
   it('allows multiple services for a model, rejects duplicate pairs and previews every source',async()=>{

@@ -3,6 +3,7 @@ import type {AuthorizeRequest,RoutingSimulation,RoutingSimulationInput,Workspace
 import type {DemoStore} from '../store/demo.store';
 import {poolSimulationOptions} from '../store/admission';
 import {rankRoutes,recordRoutingOutcome} from '../store/pool-routing';
+import {capacityDecision,capacityReadScopeIds} from '../store/capacity-isolation';
 import {poolRouting} from './model-configuration';
 import {pick} from './validation';
 import {randomUUID} from 'node:crypto';
@@ -37,17 +38,17 @@ export async function simulatePoolRouting(source:WorkspaceState,store:DemoStore,
   };
   const options=poolSimulationOptions(state,request,poolId);
   const scopes=[...new Set(options.flatMap(option=>option.admission?.scopes.map(scope=>scope.id)??[]))];
-  const [counters,observations]=await Promise.all([store.capacityCounters(scopes),store.routeObservations([...new Set(pool.entries.map(entry=>entry.serviceId))])]);
-  const ranked=rankRoutes(options,state,counters.rows.map(({scopeId,...row})=>({id:scopeId,...row})),observations,requestId,Date.parse(counters.collectedAt));
+  /* The simulator must reach the same capacity conclusion as admission, on the same snapshot. */
+  const readScopes=[...new Set([...scopes,...capacityReadScopeIds(state,options.flatMap(option=>option.admission?[option.admission]:[]))])];
+  const [counters,observations]=await Promise.all([store.capacityCounters(readScopes),store.routeObservations([...new Set(pool.entries.map(entry=>entry.serviceId))])]);
+  const sampledAt=Date.parse(counters.collectedAt),usage=new Map(counters.rows.map(row=>[row.scopeId,row]));
+  const ranked=rankRoutes(options,state,counters.rows.map(({scopeId,...row})=>({id:scopeId,...row})),observations,requestId,sampledAt);
   let selected:typeof options[number]|undefined;
   for(const option of ranked){
     const admission=option.admission;
     if(!admission)continue;
-    const blocked=admission.scopes.filter(scope=>{
-      const count=counters.rows.find(row=>row.scopeId===scope.id);
-      return scope.rpm!==undefined&&(count?.requests??0)+1>scope.rpm||scope.tpm!==undefined&&(count?.tokens??0)+admission.estimatedTokens>scope.tpm||scope.concurrency!==undefined&&(count?.active??0)>=scope.concurrency;
-    });
-    if(blocked.length){recordRoutingOutcome(admission,'capacity',blocked.map(scope=>scope.id));continue;}
+    const {blockedScopes}=capacityDecision(state,admission,id=>usage.get(id),sampledAt);
+    if(blockedScopes.length){recordRoutingOutcome(admission,'capacity',blockedScopes);continue;}
     selected=option;recordRoutingOutcome(admission,'selected');break;
   }
   const decision=selected?.admission?.routing??options.find(option=>option.admission)?.admission?.routing??{

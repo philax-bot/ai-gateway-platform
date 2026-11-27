@@ -55,7 +55,7 @@ function PoolList({data:d,edit,setPage,capacity,capacityError,staleId}:{data:Pla
   return <>
     {staleId&&<p className="notice warning">该模型池已不在你的权限范围或已被删除，已返回模型池列表。</p>}
     <Panel title="模型池与开放范围" actions={<button type="button" className="primary" disabled={!writable} onClick={()=>edit.pool()}>创建模型池</button>}>
-      <p className="secondary">一个池可纳入多个模型服务，每个服务只归属一个池。同一模型的多个来源共同承接请求；新增来源默认暂不开放。</p>
+      <p className="secondary">一个池可纳入多个模型服务，同一服务也可供多个池使用。新增来源默认暂不开放。</p>
       <div className="metric-grid">
         <article className="metric"><span>模型池</span><strong>{d.pools.length}</strong><small>默认池 {[d.settings.personalDefaultPoolId,d.settings.projectDefaultPoolId].filter(Boolean).length} 个</small></article>
         <article className="metric"><span>已开放模型</span><strong>{new Set(d.pools.flatMap(pool=>[...openModels(pool)])).size}</strong><small>按逻辑模型去重</small></article>
@@ -74,7 +74,7 @@ function PoolList({data:d,edit,setPage,capacity,capacityError,staleId}:{data:Pla
           <>{[d.settings.personalDefaultPoolId===pool.id?'个人':'',d.settings.projectDefaultPoolId===pool.id?'项目':''].filter(Boolean).join(' · ')||<span className="quiet-state">—</span>}</>,
           <button type="button" className="link-button" onClick={()=>setPage('pools',pool.id)}>详情 ›</button>,
         ];
-      })} empty={<div className="empty-state"><strong>还没有模型池</strong><p>创建模型池并选择已接入的模型服务，再开放模型。一个服务只归属一个池。</p><div className="actions"><button type="button" className="ghost" disabled={!writable} onClick={()=>edit.pool()}>创建模型池</button></div></div>}/>
+      })} empty={<div className="empty-state"><strong>还没有模型池</strong><p>创建模型池并选择已接入的模型服务，再开放模型。同一服务可供多个池使用。</p><div className="actions"><button type="button" className="ghost" disabled={!writable} onClick={()=>edit.pool()}>创建模型池</button></div></div>}/>
       <p className="secondary">可用数按模型去重，只表示配置就绪，不代表当前用户已获授权、拥有额度或上游实时健康。开放范围变更需预览关联影响，资金不会随模型变化转移。</p>
       <div className="actions"><button type="button" className="ghost" onClick={()=>setPage('models')}>管理模型服务</button><button type="button" className="ghost" onClick={()=>setPage('catalog')}>查看模型登记</button><button type="button" className="ghost" onClick={()=>setPage('capacity')}>容量与保护</button></div>
     </Panel>

@@ -2,6 +2,7 @@ import {applicationActivity} from './application-activity';
 import {postgresRouteObservations} from './postgres-route-observations';
 import {jobReceipt,jobUpdate,applyJobReceipt,applyJobUpdate,claimJobCancellation} from './media-jobs';
 import {rankRoutes,recordRoutingOutcome,type RouteObservation} from './pool-routing';
+import {capacityDecision,capacityDenialMessage,capacityReadScopeIds,preferredCapacityDenial} from './capacity-isolation';
 import {guardrailPolicy,type SafetyQuery,type SafetyEvent} from '@ai-gateway/contracts';
 import {admissionGuardrail,safetyQuery,safetyCursor} from './guardrail';
 import { ConflictException, Injectable, OnModuleDestroy } from '@nestjs/common';
@@ -10,7 +11,7 @@ import { randomUUID } from 'node:crypto';
 import { readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import Redis from 'ioredis';
-import type { AdmissionSnapshot, AuthorizeRequest, AuthorizeResponse, CallLog, CallQuery, InFlightCount, ReconciliationRequest, SettlementRequest, SettlementResponse, VerificationMappingResult, VerificationMappingSnapshot, VerificationRun, VerificationRunPage, WorkspaceState } from '@ai-gateway/contracts';
+import type { AdmissionSnapshot, AuthorizeRequest, AuthorizeResponse, CallLog, CallQuery, InFlightCount, ReconciliationRequest, SettlementRequest, SettlementResponse, VerificationMappingResult, VerificationMappingSnapshot, VerificationRun, VerificationRunPage } from '@ai-gateway/contracts';
 import { businessDenial } from '../platform/domain';
 import { DemoStore } from './demo.store';
 import type { DemoCredential, QuotaSnapshot, StartVerificationInput, VerificationPageQuery } from './control-plane.store';
@@ -20,7 +21,7 @@ import { callVisible,decodeCursor, type CallScope } from './call-query';
 import { queryPostgresCalls, queryPostgresCallErrors, type CallRow } from './postgres-call-query';
 import { credentialLookupValues } from './credential-key';
 import { queryPostgresUsage } from './postgres-call-analytics';
-import { databaseSchema,runtimeMode } from '@ai-gateway/contracts';
+import { databaseSchema,poolCounterSource,runtimeMode } from '@ai-gateway/contracts';
 import { applyMigrations,loadMigrations } from './migrations';
 import { hotPathDiagnostics } from './hot-path-diagnostics';
 import { ADMISSION_POLICY_SQL,lockAdmissionPolicy,type AdmissionWorkspace } from './admission-policy-lock';
@@ -30,6 +31,11 @@ interface VerificationRow {
   id:string; operator_id:string; service_id:string; service_name:string; config_version:number; state:VerificationRun['state'];
   idempotency_key:string; mappings:VerificationMappingSnapshot[]|null; results:VerificationMappingResult[]|null;
   started_at:Date; completed_at:Date|null; lease_expires_at:Date; note:string|null;
+}
+/** The quota_batches columns the admission path reads; typed so callers get a contract instead of `any`. */
+interface QuotaBatchRow {
+  id:string; source_type:'personal_batch'|'project_member_batch'|'application_wallet'; source_id:string; purpose:AuthorizeRequest['purpose']; project_id:string|null;
+  entitlement_id:string|null; accounting:boolean; available_amount:number|string;
 }
 
 /** pg may hand back jsonb as parsed JSON or as text; malformed values fail closed to no discovered models. */
@@ -141,6 +147,7 @@ export class PostgresStore extends DemoStore implements OnModuleDestroy {
         return { ...(r.response as AuthorizeResponse), replayed: true };
       }
       await lockAdmissionPolicy(client,true);
+      // pi-lens-ignore: no-sql-in-code, sql-injection — ADMISSION_POLICY_SQL 是代码内常量投影，workspace id 为绑定参数。
       const workspace=await client.query(`select ${ADMISSION_POLICY_SQL} as payload from platform_workspace where id=$1`,['org-demo']);
       const reason=workspace.rowCount?businessDenial(workspace.rows[0].payload as AdmissionWorkspace,input):null;
       if(input.retryOfRequestId){
@@ -162,53 +169,59 @@ export class PostgresStore extends DemoStore implements OnModuleDestroy {
         const accounting=input.purpose==='application'&&workspace.rows[0]?.payload?.applications?.find((a:{id:string})=>a.id===input.identity.subjectId)?.billingMode==='accounting';
         const values = [input.purpose,input.identity.subjectId,input.identity.organizationId ?? null,input.identity.projectId ?? null,JSON.stringify([input.modelId]),accounting];
         const scope = 'purpose=$1 and source_id=$2 and organization_id is not distinct from $3 and project_id is not distinct from $4 and model_ids @> $5::jsonb and expires_at > now() and closed_at is null and accounting=$6';
+        // pi-lens-ignore: no-sql-in-code, sql-injection — WHERE 片段由代码内的固定条件拼接，六个值均为绑定参数。
         const batches = await client.query(`select * from quota_batches where ${scope} order by expires_at,id for update`, values);
-        let b:Record<string,any>|undefined,admission:AdmissionSnapshot|undefined,eligible=0;
+        let b:QuotaBatchRow|undefined,admission:AdmissionSnapshot|undefined,eligible=0;
         let candidateReason:AuthorizeResponse['reasonCode']='no_quota';
         let candidateLimits:AuthorizeResponse['requestLimits'];
-        const choices:{batch:Record<string,any>;admission:AdmissionSnapshot}[]=[];
-        for(const candidate of batches.rows){
+        const choices:{batch:QuotaBatchRow;admission:AdmissionSnapshot}[]=[];
+        for(const candidate of batches.rows as QuotaBatchRow[]){
           for(const quote of admissionOptionsForBatch(workspace.rows[0]?.payload as AdmissionWorkspace|undefined,input,{sourceId:candidate.source_id,purpose:candidate.purpose,projectId:candidate.project_id,entitlementId:candidate.entitlement_id})){
             if(quote.reason){candidateReason=quote.reason;candidateLimits=quote.requestLimits;continue;}eligible++;
             choices.push({batch:candidate,admission:quote.admission});
           }
         }
         // Lock the union once, in the existing canonical order, before checking any route.
-        const candidateScopeIds=[...new Set(choices.flatMap(choice=>choice.admission.scopes.map(scope=>scope.id)))];
-        await this.lock(client,candidateScopeIds.map(id=>`limit:${id}`));
-        const windowResult=await client.query("select date_trunc('minute',clock_timestamp()) as start,clock_timestamp() as now");
-        const windowStart=windowResult.rows[0].start as Date;
-        const limits=await client.query(`select s.id,coalesce(w.requests,0) as requests,coalesce(w.tokens,0) as tokens,
-          (select count(*)::int from reservation_limit_scopes r where r.scope_id=s.id and r.active=true and r.expires_at>clock_timestamp()) as active
-          from unnest($1::text[]) s(id) left join admission_windows w on w.scope_id=s.id and w.window_start=$2`,[candidateScopeIds,windowStart]);
         const routingState=workspace.rows[0]?.payload as AdmissionWorkspace|undefined;
+        const candidateScopeIds=[...new Set(choices.flatMap(choice=>choice.admission.scopes.map(scope=>scope.id)))];
+        // The common hard scope serializes accounting for this source. Sibling scopes are read only.
+        const readScopeIds=[...new Set([...candidateScopeIds,...capacityReadScopeIds(routingState,choices.map(choice=>choice.admission))])];
+        await this.lock(client,candidateScopeIds.map(id=>`limit:${id}`));
+        const snapshot=await this.readCapacityCounters(client,readScopeIds);
+        const windowStart=new Date(snapshot.windowStart),routingAt=Date.parse(snapshot.collectedAt);
+        const counters=snapshot.rows.map(({scopeId,...row})=>({id:scopeId,...row}));
+        const usage=new Map(counters.map(row=>[row.id,row]));
         let observations:RouteObservation[]=[];
         if(routingState?.pools.some(p=>p.routing&&(p.routing.strategy==='latency'||p.routing.failureThreshold>0))){
           const ids=[...new Set(choices.map(c=>c.admission.route?.serviceId).filter(Boolean))];
           observations=await postgresRouteObservations(client,ids as string[]);
         }
-        const ranked=rankRoutes(choices,routingState??{pools:[]},limits.rows.map(r=>({id:r.id,requests:Number(r.requests),tokens:Number(r.tokens),active:Number(r.active)})),observations,input.requestId,windowResult.rows[0].now.getTime());
+        const ranked=rankRoutes(choices,routingState??{pools:[]},counters,observations,input.requestId,routingAt);
         const funded=choices.filter(choice=>choice.batch.accounting||Number(choice.batch.available_amount)>=choice.admission.reservedAmount);
         const cooling=funded.length>0&&!ranked.some(choice=>funded.includes(choice));
+        let limitation:AuthorizeResponse['capacity'],limitedAdmission:AdmissionSnapshot|undefined;
         const selected=ranked.find(choice=>{
           if(!funded.includes(choice)){recordRoutingOutcome(choice.admission,'quota_insufficient');return false;}
-          const blocked=choice.admission.scopes.filter(scope=>{
-            const row=limits.rows.find(row=>row.id===scope.id)!;
-            return (scope.rpm!==undefined&&Number(row.requests)+1>scope.rpm)||(scope.tpm!==undefined&&Number(row.tokens)+choice.admission.estimatedTokens>scope.tpm)||(scope.concurrency!==undefined&&Number(row.active)>=scope.concurrency);
-          });
-          if(blocked.length){recordRoutingOutcome(choice.admission,'capacity',blocked.map(scope=>scope.id));return false;}
+          const {denial,blockedScopes}=capacityDecision(routingState,choice.admission,id=>usage.get(id),routingAt);
+          if(denial){
+            recordRoutingOutcome(choice.admission,'capacity',blockedScopes);
+            limitation=preferredCapacityDenial(limitation,denial);
+            if(limitation===denial)limitedAdmission=choice.admission;
+            return false;
+          }
           recordRoutingOutcome(choice.admission,'selected');return true;
         });
         b=selected?.batch;admission=selected?.admission;
         if (!b) {
           response.reasonCode = cooling?'service_unavailable':funded.length?'rate_limited':eligible?'quota_insufficient':batches.rowCount?candidateReason:'no_quota';
-          if(choices.length)response.admission=choices[0].admission;
+          if(choices.length)response.admission=limitedAdmission??choices[0].admission;
           if(response.reasonCode==='request_limit_exceeded')response.requestLimits=candidateLimits;
-          response.reasonMessage=choices.length?'an applicable subject, pool, service or shared-resource limit is reached':admissionDenialMessage(response.reasonCode,response.requestLimits);
+          if(response.reasonCode==='rate_limited'&&limitation)response.capacity=limitation;
+          response.reasonMessage=response.capacity?capacityDenialMessage(response.capacity):admissionDenialMessage(response.reasonCode,response.requestLimits);
         } else {
           const a=admission!;
           await client.query('update quota_batches set available_amount=available_amount-$1 where id=$2', [a.reservedAmount,b.id]);
-          const reservationId = `reservation-${randomUUID()}`; const expiresAt = new Date(windowResult.rows[0].now.getTime()+300000).toISOString();
+          const reservationId = `reservation-${randomUUID()}`; const expiresAt = new Date(routingAt+300000).toISOString();
           response.decision = 'allow';response.admission=a; response.reservation = { reservationId,sourceType:b.source_type,sourceId:b.id,reservedAmount:a.reservedAmount,currency:'CNY',expiresAt };
           await client.query(`insert into reservations(reservation_id,request_id,idempotency_key,fingerprint,amount,batch_id,identity,purpose,model_id,created_at,expires_at,admission,retry_of_request_id)
             values($1,$2,$3,$4,$5,$6,$7,$8,$9,now(),$10,$11,$12)`, [reservationId,input.requestId,input.idempotencyKey,fingerprint,a.reservedAmount,b.id,input.identity,input.purpose,input.modelId,expiresAt,a,input.retryOfRequestId??null]);
@@ -305,8 +318,10 @@ export class PostgresStore extends DemoStore implements OnModuleDestroy {
     if(q.category)condition('matches @> ?::jsonb',JSON.stringify([{category:q.category}]));
     const base=conditions.length?' where '+conditions.join(' and '):'';
     return this.withClient(async client=>{await client.query('begin isolation level repeatable read read only');try{
+      // pi-lens-ignore: no-sql-in-code, sql-injection — 筛选条件来自代码内的固定列表，所有值均为绑定参数。
       const counts=(await client.query(`select count(*) filter(where action='block')::int as block,count(*) filter(where action='observe')::int as observe from safety_events${base}`,values)).rows[0];
       if(cursor){values.push(cursor.at,cursor.id);conditions.push(`(created_at,id)<($${values.length-1}::timestamptz,$${values.length})`);}
+      // pi-lens-ignore: no-sql-in-code, sql-injection — 仅拼接代码内的固定条件，分页与过滤值均为绑定参数。
       values.push(limit+1);const result=await client.query(`select * from safety_events${conditions.length?' where '+conditions.join(' and '):''} order by created_at desc,id desc limit $${values.length}`,values);
       const events:SafetyEvent[]=result.rows.map(r=>({id:r.id,requestId:r.request_id,subjectId:r.subject_id,purpose:r.purpose,projectId:r.project_id,modelId:r.model_id,policyVersion:r.policy_version,action:r.action,matches:r.matches,createdAt:r.created_at.toISOString()})),items=events.slice(0,limit);
       await client.query('commit');return {items,nextCursor:events.length>limit?safetyCursor(items.at(-1)!):null,counts};
@@ -414,6 +429,7 @@ export class PostgresStore extends DemoStore implements OnModuleDestroy {
     if(q.from)add('started_at>=?',q.from);if(q.to)add('started_at<?',q.to);
     if(q.state)conditions.push(q.state==='active'?"payload->>'completedAt' is null":q.state==='ended'?"payload->>'completedAt' is not null":"((payload->>'status')::int>=400 or payload->>'errorCode' is not null)");
     if(q.cursor){values.push(q.cursor.at,q.cursor.id);conditions.push(`(started_at,attempt_id)<($${values.length-1}::timestamptz,$${values.length}::uuid)`);}
+    // pi-lens-ignore: no-sql-in-code, sql-injection — 仅拼接代码内的固定条件，分页游标与 limit 均为绑定参数。
     values.push(q.limit+1);const result=await this.pool.query(`select payload from gateway_request_traces ${conditions.length?'where '+conditions.join(' and '):''} order by started_at desc,attempt_id desc limit $${values.length}`,values);
     const items=result.rows.slice(0,q.limit).map(r=>r.payload as import('@ai-gateway/contracts').GatewayRequestTrace),last=items.at(-1);
     return {items,nextCursor:result.rows.length>q.limit&&last?{at:last.startedAt,id:last.attemptId}:null,collectedAt:new Date().toISOString()};
@@ -442,11 +458,24 @@ export class PostgresStore extends DemoStore implements OnModuleDestroy {
   }
   override async routeObservations(serviceIds:string[]){return postgresRouteObservations(this.pool,serviceIds);}
   async capacityCounters(scopeIds:string[]):Promise<import('@ai-gateway/contracts').CapacityCounters>{
+    return this.readCapacityCounters(this.pool,scopeIds);
+  }
+  private async readCapacityCounters(reader:Pool|PoolClient,scopeIds:string[]):Promise<import('@ai-gateway/contracts').CapacityCounters>{
     // One MVCC snapshot and one database clock for every scope, across all gateway instances.
-    const result=await this.pool.query(`with sample as materialized(select statement_timestamp() as at),
-      active as(select scope_id,count(*)::int as count from reservation_limit_scopes,sample where active=true and expires_at>sample.at and scope_id=any($1::text[]) group by scope_id)
-      select sample.at,date_trunc('minute',sample.at) as start,s.id,coalesce(w.requests,0) as requests,coalesce(w.tokens,0) as tokens,coalesce(a.count,0) as active
-      from sample left join unnest($1::text[]) s(id) on true left join admission_windows w on w.scope_id=s.id and w.window_start=date_trunc('minute',sample.at) left join active a on a.scope_id=s.id`,[[...new Set(scopeIds)]]);
+    const ids=[...new Set(scopeIds)],pools=ids.flatMap(id=>{const source=poolCounterSource(id);return source?[source]:[];});
+    // The frozen hard scope and route identify the original pool even for reservations made before isolation.
+    const result=await reader.query(`with sample as materialized(select statement_timestamp() as at),
+      active as(select scope_id,count(*)::int as count from reservation_limit_scopes,sample where active=true and expires_at>sample.at and scope_id=any($1::text[]) group by scope_id),
+      pool_active as(
+        select p.id,count(r.reservation_id)::int as count
+        from jsonb_to_recordset($2::jsonb) as p(id text,parent text,"poolId" text) cross join sample
+        left join reservation_limit_scopes l on l.scope_id=p.parent and l.active and l.expires_at>sample.at
+        left join reservations r on r.reservation_id=l.reservation_id and r.admission #>> '{route,poolId}'=p."poolId"
+        group by p.id
+      )
+      select sample.at,date_trunc('minute',sample.at) as start,s.id,coalesce(w.requests,0) as requests,coalesce(w.tokens,0) as tokens,coalesce(p.count,a.count,0) as active
+      from sample left join unnest($1::text[]) s(id) on true left join admission_windows w on w.scope_id=s.id and w.window_start=date_trunc('minute',sample.at)
+      left join active a on a.scope_id=s.id left join pool_active p on p.id=s.id`,[ids,JSON.stringify(pools)]);
     const at=result.rows[0].at as Date,start=result.rows[0].start as Date;
     return {collectedAt:at.toISOString(),windowStart:start.toISOString(),windowEnd:new Date(start.getTime()+60000).toISOString(),rows:result.rows.filter(r=>r.id).map(r=>({scopeId:r.id,requests:Number(r.requests),tokens:Number(r.tokens),active:Number(r.active)}))};
   }

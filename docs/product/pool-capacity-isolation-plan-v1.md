@@ -1,6 +1,6 @@
 # 模型池容量隔离与突发借用方案 v1
 
-> 状态：**P0（显式共享容量上限）可实施；P1（池间调度）缓行，待 §12 两个问题定稿。**
+> 状态：**P0 显式共享容量上限和 P1 池间保留、配置及网关提示均已实施。** 策略见 §12，验收见 §13。
 > 修订记录 2026-11-27：按评审修订——保留优先口径、逐指标 `used+need` 判定、`burst`/`shared` 同受保留约束、隔离作用域改为「池 × 共享容量」、校验前移到预览、补 `Retry-After`、兄弟用量读取受共享容量锁保护（删除"近似"表述）。
 > 关联：`docs/product/token-operations-product-concept-v1.2.md`、`docs/product/operator-onboarding-ui-checklist-v0.10.md`、`docs/product/ui-component-contract-v1.md`。
 
@@ -65,18 +65,23 @@ export interface WorkspaceState {
 - `PlatformCommand.type` 是 `string`（`platform.ts:176`），新增 `save.shared-capacity` 不需要改联合类型。
 - `ModelService.sharedCapacityId` 保持 `string | null`，语义改为"引用已登记对象 id"；**未登记的历史标识继续按"继承企业默认"运行**，零迁移。
 
-### 3.2 P1 · 池的保证与层级（缓行）
+### 3.2 P1 · 池的保证与层级（已实施）
 
 ```ts
+export interface PoolGuarantee { rpm?: number; tpm?: number; concurrency?: number }
+export type PoolCapacityTier = 'reserved' | 'burst' | 'shared';
+/** 保证按「池 × 成本源」配置：key 是 capacityKey（`shared:<id>` 或 `service:<id>`）。 */
+export interface PoolCapacityShare { key: string; tier: PoolCapacityTier; guarantee?: PoolGuarantee }
 export interface ModelPool {
   // …既有
-  limits: UsageLimits;                 // 保持不变：池的硬上限
-  capacity?: {
-    guarantee?: UsageLimits;           // rpm / tpm / concurrency 子集
-    tier?: 'reserved' | 'burst' | 'shared';  // shared 缺省；缺省 = 行为与今天一致
-  };
+  limits: UsageLimits;          // 保持不变：池的硬上限
+  capacities?: PoolCapacityShare[];
 }
 ```
+
+- 未配置任何 `capacities` 的池 = `shared`（不参与保留），行为与今天一致。
+- 一旦某个 key 上有池声明了非 `shared` 的 tier，该 key 即视为**已启用隔离**；同 key 下未配置的池按 `burst` 处理（无保证、只能争用 `R`）。
+- 把 `guarantee` 写成独立的 `PoolGuarantee`（而不是复用 `UsageLimits`）是刻意的：保证没有 `inherit`/`none` 语义，混用会让运营以为它能继承。
 
 ### 3.3 P1 · 准入作用域
 
@@ -146,66 +151,48 @@ P1：`CapacityRow` 补 `guarantee`、`tier`、`borrowed`。
 6. **PostgreSQL 验收**：`pnpm check:shared-capacity`（独立 schema，21 条断言）。两个不同服务依次消耗同一组的额度，下一次请求返回 `rate_limited`。通过 `save.service` 换组后，旧预占留在原作用域，新准入计入新组。停用组回落到企业默认。
 7. `pnpm --filter @ai-gateway/web typecheck` / `build`；`check-web.mjs` 容量与保护路径不回归；1440/390 截图；四个 shell 不回归。
 
-## 5. P1 设计基线（缓行，待 §12 定稿）
+## 5. P1 判定与作用域（已定稿并实施）
 
-### 5.1 判定顺序
-
-对每个候选（`postgres.store.ts:193-203` / `demo.store.ts:257` / `routing-simulation.ts:46-55`）：
+### 5.1 判定顺序（已按实现口径定稿）
 
 ```
-1. 硬上限（不变）：任一作用域本窗口已超 → blocked
-
-2. 隔离是否启用：该 capacityKey 下存在 guarantee>0 的池 → 启用
-   未启用 → 结束（行为与今天一致）
-
-3. 逐指标判定（requests / tokens / active 各算各的）：
-   need        = {requests:1, tokens:admission.estimatedTokens, active:1}
-   used        = 复合作用域 capacity-pool:<key>:<poolId> 的当前窗口用量
-   guarantee   = pool.capacity?.guarantee
-
-   used + need <= guarantee                → 通过（保证内）
-   tier === 'reserved'                     → 进入 R 争用
-   tier === 'burst' | 'shared'             → 进入 R 争用
-
-   R = cap(该 capacityKey) − Σ 全部 reserved 池的 guarantee
-   require R_used + need <= R              → 否则 blocked
+1. 硬上限（不变）
+2. 该 capacityKey 未启用隔离 → 结束
+3. 逐指标（rpm→requests / tpm→tokens / concurrency→active）：
+   reservedTotal = Σ 所有 reserved 池的 guarantee
+   R             = max(0, capacityTotal − reservedTotal)
+   contended     = Σ 所有池 max(0, used − 该池 guarantee)
+   单池：inside = max(0, min(need, guarantee − used))
+        overflow = max(0, need − inside)
+   overflow > 0 且 contended + overflow > R  → 拒绝
 ```
 
-要点（相对初稿的修正）：
+四条实现要点：
 
-- **`used + need`，不是 `used`**：否则第 11 个请求会被算进 10 RPM 的保证内。
-- **TPM 的跨界处理**：单次请求跨过保证线时，只有超出保证的部分占用 `R`，不是整笔 `estimatedTokens`（否则一个长请求会被重复计费式地扣两次额度）。保证内已消耗的部分继续占 `guarantee`。
-- **隔离启用后，`burst` 与 `shared` 池同样受约束**：它们没有 `guarantee`，但不能因此跳过判定去吃光容量，只能争用 `R`。
-- **`R` 与已消费量对齐**：`R_used` 取该容量下所有非保证流量之和（可按 capacityKey 的 `shared:` 作用域总量减去各池保证内用量推导）。
-- **保证是不可争用的**：只要 `Σ保证 = 60`，无论 prod 是否在用，test 都无法突破 40。
+- **`guarantee` 内直接放行**，不吃 `R`；`burst`/`shared` 池的 `guarantee` 视为 0，全部用量计入 `contended`，因此**无法绕过保留**。
+- **只有超出保证的部分占用 `R`**（`overflow`），一个跨过保证线的长请求不会被整笔计算。
+- **`used` 取自 `capacity-pool:<key>:<poolId>` 作用域**，池在另一个成本源上的用量不进入这个数，因此**跨来源互不扣减**。
+- `capacityTotal` 来自该 key 的生效上限（登记值 → 服务限额 → 企业默认）；`mode='none'` 表示该指标不设总量，该指标不参与保留。
 
 ### 5.2 兄弟用量读取（一致性，而非近似）
 
 `postgres.store.ts:177-180` 先 `lock(client, ['limit:'+scopeId…])` 再读计数，候选链路已包含 `shared:<id>`。同一共享成本源的请求因此在**公共容量作用域上串行**，本事务持有该锁期间兄弟池的写入不可能提交。
 
-结论：**兄弟池用量是受锁保护的一致读，不需要也不应该再锁兄弟池**（给兄弟 scope 加锁会把同一条上游上的所有池串行化，热点路径代价不可接受）。跨来源的池总计数（`pool:<id>`）不能替代这份组内用量。
+共用硬容量作用域的锁已经串行化同组的准入和结算写入。读取兄弟池计数使用同一数据库采样时点。并发按预占记录上的原池 ID 和原硬容量作用域计数，覆盖启用隔离前的在途请求。分钟争用按组内总用量减去保证覆盖量计算，已退出组的耗用也计入总量。
 
 ### 5.3 三处实现共用一个判定
 
-新增 `apps/control-plane/src/store/capacity-isolation.ts`，导出纯函数：
-
-```ts
-decideCapacity(poolScopeUsage, guarantees, capacityCap, need): {ok:boolean; reason?:'guarantee_exhausted'|'capacity_exhausted'}
-```
-
-PG 实现、内存实现、试算（`routing-simulation.ts`）共用同一函数，避免三份手写漂移。试算按同一快照给出容量结论；实际调用仍会检查主体、用途与资金。
+`decidePoolCapacity()` 逐指标计算保留和争用额度，`capacityDecision()` 统一生成硬限额和隔离拒绝信息。PostgreSQL、内存和路由试算共用判定。实际调用仍会检查主体、用途与资金。
 
 ### 5.4 拒绝语义
 
-`rate_limited` 保持为唯一原因码（`server.ts:176` 已映射 429），不新增 `ReasonCode`。补两件事：
+控制面保留 `rate_limited` 原因码，通过 `AuthorizeResponse.capacity` 返回作用域、指标和拒绝类型。网关以绝对窗口边界计算剩余秒数，重放旧响应时沿用原边界。
 
-- `Retry-After` 响应头：分钟窗口用**窗口剩余秒数**。
-- 区分三类 429 的性质，文案不得混用：
-  | 场景 | 是否等待可解 | `Retry-After` |
-  |---|---|---|
-  | 窗口额度耗尽 | 是，下一窗口 | 给 |
-  | 并发槽位占满 | 是，需等在途释放 | 给（近似值） |
-  | 单请求本身超过硬上限 | **否** | 不给，且不应以 429 表达 |
+| 场景 | HTTP | 重试提示 |
+|---|---|---|
+| 分钟窗口额度耗尽，下一窗口可能满足 | 429 | `Retry-After` 为窗口剩余秒数 |
+| 并发槽位占满 | 429 | 等待在途请求释放 |
+| 单请求超过硬上限或可分配额度 | 400 | 减少用量或调整配置 |
 
 ## 6. 校验与不变量
 
@@ -244,11 +231,9 @@ PG 实现、内存实现、试算（`routing-simulation.ts`）共用同一函数
 
 见 §4。不引入池间调度，可独立上线；验收入口 `pnpm check:shared-capacity`。
 
-### P1 · 池间保留与争用（缓行）
+### P1 · 池间保留与争用
 
-开工前置：§12 两个问题定稿。主体：§3.2/3.3/3.4 + §5。
-
-验收用例（定稿后生效）：
+验收用例：
 
 1. cap=100、prod 保证 60、test 保证 10：**test 先跑到 40**，第 41 个请求 `429 + Retry-After`
 2. **同一分钟内** prod 仍能拿到 **60**
@@ -289,16 +274,50 @@ PG 实现、内存实现、试算（`routing-simulation.ts`）共用同一函数
 | `429` + `Retry-After`（P1） | 纳入 P1；并发与"单请求超上限"不与窗口耗尽混用同一语义 |
 | 兄弟 scope 只读（P1） | 同意，前提是计数读取发生在公共容量作用域加锁之后（§5.2） |
 
-## 12. P1 开工前必须定稿的两点
+## 12. 定稿记录（P1 已开工）
 
-**Q1 · 保证何时兑现。**
-- A（建议，本方案默认）：**保留优先**。保证立即冻结，test 独跑上限 40，prod 同分钟内必然拿得到 60。
-- B（`lend`）：闲时允许出借到 cap，test 可跑满 100，但必须同时定义**prod 恢复保证的时限**（例如下一个窗口边界恢复 / 在途释放后抢占 / N 秒内不保证）。
+### Q1 · 保证何时兑现 —— **定稿：保留优先，按分钟窗口兑现**
 
-**Q2 · 谁共用这份容量。**
-- 隔离边界：`sharedCapacityId`（成本源），不是 `serviceId`。
-- 计量粒度：「池 × 共享容量」复合作用域，池在其它来源的用量不消耗本来源保证。
-- 约束范围：同组的 `shared` 与 `burst` 流量同样遵守保留规则。
-- 判定口径：按**本次请求加入后**的用量逐指标判断（`used + need`）。
+保证在窗口开始即冻结，不做"空闲出借"。100 RPM / 生产 60 / 测试 10 的口径：
 
-> 归属规则说明：本方案**不要求为隔离而复制模型服务**。当前 `save.pool` 按 `serviceId` 拒绝跨池归属（`resource-actions.ts:199`），复制服务会带来单价、验证、凭据的双份登记。若 P1 必须与"允许多池引用同一来源"解耦上线，可临时接受复制服务 + 同一 `sharedCapacityId`，但必须在文档标注为降级路径，且两类路径的准入改动完全相同——解耦收益仅为约 20 行。
+| 阶段 | 结果 |
+|---|---|
+| 测试池先跑 | 10（保证）+ 30（争用）= **40**，第 41 个 `rate_limited` |
+| 生产池随后（同一分钟） | 仍可拿到 **60** |
+
+`lend`（闲时出借、可跑满 100）不采用；若将来要，必须另定"生产池恢复保证的时限"。
+
+### Q2 · 谁共用这份容量 —— **定稿：`sharedCapacityId` 边界，按「池 × 共享容量」计量**
+
+- 隔离边界是成本源，不是服务记录。
+- 保证与用量都按 `capacity-pool:<key>:<poolId>` 记录；池在其它来源的用量不消耗本来源的保证。
+- 同 key 下的 `shared`/`burst` 流量同样受约束（只能争用 `R`）。
+- 准入按本次请求**加入后**的用量逐指标判断。
+
+### Q3 · 同一模型服务归属多个池 —— **本期支持，已贯通正式入口**
+
+单 key 多场景池（生产/测试/组织）是现实用法；不支持就只能靠重复登记服务交付，代价是单价、验证结论、凭据引用三份并存。
+
+- `save.pool` 不再按 `serviceId` 独占：唯一性只要求「同一池内 `(serviceId, definitionId)` 不重复」。
+- 池向导不再过滤「已归属其他池」的服务，只在选项里标注「同时用于 X 池」。
+- 验收：用正式 `save.pool` 把同一个 `serviceId` + 同一个模型加入生产池与测试池，再跑 `40 + 60`（`pool-capacity-command.spec.ts`）。
+
+### Q4 · 配置何时生效 —— **下一分钟窗口**
+
+首次启用、修改和取消保证均从下一分钟窗口起生效。保存时保留前一策略，审批确认跨过分钟边界时会要求重新预览。到达边界时，已在途的并发预占仍按原池和原成本源计入容量，直到释放。
+
+## 13. P1 实施状态
+
+| 项 | 状态 |
+|---|---|
+| 契约：容量策略、待生效时间、当前生效策略和结构化拒绝 | 已实施 |
+| 判定函数 `decidePoolCapacity()`（含 `capacityKeyFor` / `capacityPoolScopeId` / `capacityIsolation`） | 已实施，在 `packages/contracts` 中供三处共用 |
+| 准入按已配置或待生效的成本源记录池级用量 | 已实施（`store/admission.ts`） |
+| PostgreSQL 准入（兄弟作用域只读、加锁集合不变） | 已实施（`store/postgres.store.ts`） |
+| 内存实现 | 已实施（`store/demo.store.ts`） |
+| 路由试算 | 已实施（`platform/routing-simulation.ts`） |
+| 验收用例：40+60、跨池正式命令、旧策略切换、旧并发和跨来源互不扣减 | 见 `pool-capacity-command.spec.ts`、`pool-capacity.spec.ts` 和 `pnpm check:shared-capacity` |
+| 运营配置：`save.pool` 接受 `capacities`（按成本源配置 tier/保证），向导按成本源出策略与保证字段 | 已实施 |
+| 跨池保存：同一 `(serviceId, definitionId)` 可进多个池；向导不再过滤已归属服务 | 已实施 |
+| 配置链路：预览校验（保证 ≤ 池上限、保证合计 ≤ 成本源总量、总量必须显式、tier 与保证一致性）+ 提交事务内复核 + 生效时间提示 | 已实施 |
+| 网关提示与 `Retry-After` | 已实施，`pnpm check:isolated` 验证三类响应 |

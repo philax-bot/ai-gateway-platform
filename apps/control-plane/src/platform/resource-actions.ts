@@ -1,6 +1,7 @@
 import {prepareServiceCredentialBinding,saveUpstreamCredential} from './upstream-credentials';
 import {mappingPrices,modelMultiplier,referencePrices} from './model-pricing';
 import {authorizeCommand} from './command-authorization';
+import {assertCapacityConfiguration,preparePoolCapacities} from '../store/capacity-isolation';
 import {ROLE_LABELS} from '@ai-gateway/contracts';
 import {modelKind,modalityPaths,poolRouting,serviceBaseUrl} from './model-configuration';
 import {modelProviders,OFFICIAL_MODEL_PRESETS,officialModelPresetId,type ModelProvider} from '@ai-gateway/contracts';
@@ -34,7 +35,12 @@ export function prepareSharedCapacity(s:WorkspaceState,p:Record<string,unknown>)
   const id=existing?.id??(generated?newId('shared-capacity'):known?identifier:text(identifier,'identifier',100));
   if(!existing&&list.some(capacity=>capacity.id===id))throw new ConflictException(`共享容量标识“${id}”已登记`);
   const capacity:SharedCapacity={id,name:text(p.name,'name',100),limits:limits(p.limits),active:p.active!==false};
+  assertCapacityConfiguration({...s,sharedCapacities:[...list.filter(item=>item.id!==id),capacity]});
   return {capacity,existing,generated};
+}
+
+export function assertServiceCapacityChange(s:WorkspaceState,serviceId:string,sharedCapacityId:string|null,serviceLimits:ModelService['limits']){
+  assertCapacityConfiguration({...s,services:s.services.map(service=>service.id===serviceId?{...service,sharedCapacityId,limits:serviceLimits}:service)});
 }
 
 export function memberCandidate(s:WorkspaceState,p:Record<string,unknown>,withPassword=true){
@@ -61,7 +67,7 @@ export async function saveMember(tx:WorkspaceTransaction,actor:Member,p:Record<s
   return publicMember(member);
 }
 
-export async function resourceAction(tx:WorkspaceTransaction,actor:Member,type:string,p:Record<string,unknown>):Promise<unknown>{
+export async function resourceAction(tx:WorkspaceTransaction,actor:Member,type:string,p:Record<string,unknown>,commandTime=Date.now()):Promise<unknown>{
   const s=tx.state;
   authorizeCommand(s,actor,{type,payload:p,idempotencyKey:'resource-validation'});
   switch(type){
@@ -196,6 +202,7 @@ export async function resourceAction(tx:WorkspaceTransaction,actor:Member,type:s
       const sharedCapacityId=serviceSharedCapacityId(s,p.sharedCapacityId,existing?.sharedCapacityId??null);
       const service:ModelService={videoCancellation,credentialId,providerId,modalityPaths:paths,id:serviceId,name:text(p.name,'name',100),baseUrl,credentialRef,mappings,active:p.active!==false,protocolPaths,protocolCapabilities:changed?undefined:existing?.protocolCapabilities,
         verification:changed?'unverified':existing!.verification,verificationMessage:changed?'连接配置已变更，需要重新验证':existing!.verificationMessage,verifiedAt:changed?null:existing!.verifiedAt,configVersion:(existing?.configVersion??0)+(changed?1:0),limits:limits(p.limits),sharedCapacityId};
+      if(existing)assertServiceCapacityChange(s,serviceId,sharedCapacityId,service.limits);
       const previousEndpoint=existing?.baseUrl??null,endpointChanged=!!existing&&existing.baseUrl!==baseUrl;
       if(existing)Object.assign(existing,service);else s.services.push(service);
       if(endpointChanged)s.audit.push({
@@ -219,11 +226,10 @@ export async function resourceAction(tx:WorkspaceTransaction,actor:Member,type:s
         return {definitionId:definition.id,serviceId:service.id,open:e.open===true,...(e.weight!==undefined?{weight}:{}),...(e.priority!==undefined?{priority}:{})};
       });
       if(new Set(entries.map(e=>`${e.serviceId}:${e.definitionId}`)).size!==entries.length)throw new BadRequestException('duplicate service model entry in a pool');
-      for(const serviceId of new Set(entries.map(e=>e.serviceId))){
-        const owner=s.pools.find(pool=>pool.id!==existing?.id&&pool.entries.some(e=>e.serviceId===serviceId));
-        if(owner)throw new ConflictException(`模型服务“${s.services.find(service=>service.id===serviceId)?.name??serviceId}”已归属模型池“${owner.name}”，请先从原池移除。`);
-      }
-      const pool={routing:poolRouting(p.routing===undefined?existing?.routing:p.routing),id:existing?.id??newId('pool'),name:text(p.name,'name',100),entries,limits:limits(p.limits)};
+      /* A source may serve several pools: pool membership is per (service, model) entry, not an exclusive claim on the service. */
+      const poolLimits=limits(p.limits),capacities=preparePoolCapacities(s,existing?.id??null,p.capacities,entries,commandTime);
+      const pool={routing:poolRouting(p.routing===undefined?existing?.routing:p.routing),id:existing?.id??newId('pool'),name:text(p.name,'name',100),entries,limits:poolLimits,capacities:capacities.length?capacities:undefined};
+      assertCapacityConfiguration({...s,pools:[...s.pools.filter(item=>item.id!==pool.id),pool]},commandTime);
       if(existing)Object.assign(existing,pool);else s.pools.push(pool);return pool;
     }
     case 'save.shared-capacity':{

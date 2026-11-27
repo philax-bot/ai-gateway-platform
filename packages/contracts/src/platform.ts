@@ -52,7 +52,18 @@ export interface ModelService {
   verification: 'unverified' | 'passed' | 'failed'; verificationMessage: string; verifiedAt: string | null; configVersion: number;
   limits: UsageLimits; sharedCapacityId: string | null;
 }
-export interface ModelPool {routing?:import('./model-kinds.js').PoolRouting; id: string; name: string; entries: { definitionId: string; serviceId: string; open: boolean;weight?:number;priority?:number }[]; limits: UsageLimits }
+export interface ModelPool {routing?:import('./model-kinds.js').PoolRouting; id: string; name: string; entries: { definitionId: string; serviceId: string; open: boolean;weight?:number;priority?:number }[]; limits: UsageLimits; capacities?: PoolCapacityShare[]}
+/** A guarantee is a per-capacity share of a real upstream total; it has no inheritance mode of its own. */
+export interface PoolGuarantee { rpm?: number; tpm?: number; concurrency?: number }
+export type PoolCapacityTier = 'reserved' | 'burst' | 'shared';
+/** Isolation is configured per pool × shared cost source: `key` is the capacity key (see `capacityKeyFor`). */
+export interface PoolCapacityShare {
+  key: string; tier: PoolCapacityTier; guarantee?: PoolGuarantee;
+  /** ISO start of the minute window from which this policy is enforced; absent means already in force. */
+  effectiveFrom?: string;
+  /** In-force policy until effectiveFrom. A missing value means this pool had no policy on this key. */
+  previous?: Pick<PoolCapacityShare,'tier'|'guarantee'>;
+}
 export interface ModelRange { poolId: string; mode: 'follow' | 'specific'; definitionIds: string[] }
 export interface Plan {
   id: string; name: string; version: number; range: ModelRange; amount: number; cadence: 'once' | 'monthly';

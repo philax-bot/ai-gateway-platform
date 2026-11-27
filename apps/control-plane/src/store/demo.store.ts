@@ -1,6 +1,7 @@
 import {applicationActivity} from './application-activity';
 import {jobReceipt,jobUpdate,applyJobReceipt,applyJobUpdate,claimJobCancellation} from './media-jobs';
 import {rankRoutes,memoryRouteObservations,recordRoutingOutcome} from './pool-routing';
+import {capacityDecision,capacityDenialMessage,capacityReadScopeIds,preferredCapacityDenial} from './capacity-isolation';
 import {guardrailPolicy,type SafetyEvent,type SafetyQuery} from '@ai-gateway/contracts';
 import {admissionGuardrail,memorySafetyPage} from './guardrail';
 import { ConflictException, Injectable } from '@nestjs/common';
@@ -27,7 +28,7 @@ import type { ControlPlaneStore, DemoCredential, QuotaSnapshot, StartVerificatio
 import { scopedAuthorizationKey,scopedSettlementKey,sameAuthorizationScope,authorizationFingerprint, checkSettlementScope, reconciliationCalculation, RESERVATION_AMOUNT, retryLinkAllowed, sameIdentity, settlementAmount, type RetryTarget } from './accounting';
 import { admissionOptionsForBatch, admissionDenialMessage, legacyAdmission, publicLogAdmission } from './admission';
 import { businessDenial } from '../platform/domain';
-import {runtimeMode} from '@ai-gateway/contracts';
+import {poolCounterSource,runtimeMode} from '@ai-gateway/contracts';
 import { queryMemoryCalls, aggregateCallErrors, callVisible,decodeCursor, type CallScope } from './call-query';
 import { credentialLookupValues } from './credential-key';
 import {validateGatewayTrace,traceQuery,traceMatches} from './gateway-traces';
@@ -229,9 +230,9 @@ export class DemoStore implements ControlPlaneStore {
     let eligible=0;
     let candidateReason:AuthorizeResponse['reasonCode']='no_quota';
     let candidateLimits:AuthorizeResponse['requestLimits'];
-    const windowStart=Math.floor(Date.now()/60000)*60000;
-    const activeReservations=[...this.reservationsByRequest.values()].filter(r=>!r.finalized&&Date.parse(r.expiresAt)>Date.now());
+    const routingAt=Date.now(),windowStart=Math.floor(routingAt/60000)*60000;
     let limitedAdmission:AdmissionSnapshot|undefined;
+    let limitation:AuthorizeResponse['capacity'];
     const choices:{batch:QuotaBatch;admission:AdmissionSnapshot}[]=[];
     for(const candidate of batches){
       for(const quote of admissionOptionsForBatch(workspace,input,candidate)){
@@ -240,11 +241,11 @@ export class DemoStore implements ControlPlaneStore {
       }
     }
     const scopeIds=[...new Set(choices.flatMap(choice=>choice.admission.scopes.map(scope=>scope.id)))];
-    const counters=scopeIds.map(id=>{
-      const window=this.admissionWindows.get(id);
-      return {id,requests:window?.start===windowStart?window.requests:0,tokens:window?.start===windowStart?window.tokens:0,active:activeReservations.filter(reservation=>reservation.admission.scopes.some(scope=>scope.id===id)).length};
-    });
-    const routingAt=Date.now(),serviceIds=[...new Set(choices.flatMap(choice=>choice.admission.route?[choice.admission.route.serviceId]:[]))];
+    /* Reserve accounting reads sibling pool scopes without writing them; the shared capacity scope stays the hard gate. */
+    const readScopeIds=[...new Set([...scopeIds,...capacityReadScopeIds(workspace,choices.map(choice=>choice.admission))])];
+    const counters=this.capacitySnapshot(readScopeIds,routingAt).rows.map(({scopeId,...row})=>({id:scopeId,...row}));
+    const usage=new Map(counters.map(row=>[row.id,row]));
+    const serviceIds=[...new Set(choices.flatMap(choice=>choice.admission.route?[choice.admission.route.serviceId]:[]))];
     const observations=memoryRouteObservations(this.callLogs,routingAt,serviceIds);
     const ranked=rankRoutes(choices,workspace??{pools:[]},counters,observations,input.requestId,routingAt);
     const funded=choices.filter(choice=>choice.batch.accounting||choice.batch.availableAmount>=choice.admission.reservedAmount);
@@ -252,18 +253,21 @@ export class DemoStore implements ControlPlaneStore {
     for(const choice of ranked){
       const current=choice.admission;
       if(!funded.includes(choice)){recordRoutingOutcome(current,'quota_insufficient');continue;}
-      const blocked=current.scopes.filter(scope=>{
-        const counter=counters.find(row=>row.id===scope.id)!;
-        return scope.rpm!==undefined&&counter.requests+1>scope.rpm||scope.tpm!==undefined&&counter.tokens+current.estimatedTokens>scope.tpm||scope.concurrency!==undefined&&counter.active>=scope.concurrency;
-      });
-      if(blocked.length){recordRoutingOutcome(current,'capacity',blocked.map(scope=>scope.id));limitedAdmission??=current;continue;}
+      const {denial,blockedScopes}=capacityDecision(workspace,current,id=>usage.get(id),routingAt);
+      if(denial){
+        recordRoutingOutcome(current,'capacity',blockedScopes);
+        limitation=preferredCapacityDenial(limitation,denial);
+        if(limitation===denial)limitedAdmission=current;
+        continue;
+      }
       recordRoutingOutcome(current,'selected');batch=choice.batch;admission=current;break;
     }
     if (!batch) {
       response.reasonCode = cooling?'service_unavailable':limitedAdmission?'rate_limited':eligible?'quota_insufficient':batches.length?candidateReason:'no_quota';
       if(choices.length)response.admission=limitedAdmission??choices[0].admission;
       if(response.reasonCode==='request_limit_exceeded')response.requestLimits=candidateLimits;
-      response.reasonMessage = limitedAdmission?'an applicable subject, pool, service or shared-resource limit is reached':admissionDenialMessage(response.reasonCode,response.requestLimits);
+      if(response.reasonCode==='rate_limited'&&limitation)response.capacity=limitation;
+      response.reasonMessage=response.capacity?capacityDenialMessage(response.capacity):admissionDenialMessage(response.reasonCode,response.requestLimits);
       this.authorizationResponsesByRequest.set(input.requestId, response);
       return response;
     }
@@ -460,9 +464,28 @@ export class DemoStore implements ControlPlaneStore {
   }
   async routeObservations(serviceIds:string[]){return memoryRouteObservations(this.callLogs,Date.now(),serviceIds);}
   async capacityCounters(scopeIds:string[]):Promise<import('@ai-gateway/contracts').CapacityCounters>{
-    const now=Date.now(),start=Math.floor(now/60000)*60000;
+    return this.capacitySnapshot(scopeIds,Date.now());
+  }
+  private capacitySnapshot(scopeIds:string[],now:number):import('@ai-gateway/contracts').CapacityCounters{
+    const start=Math.floor(now/60000)*60000;
     const active=new Map<string,number>();
-    for(const r of this.reservationsByRequest.values())if(!r.finalized&&Date.parse(r.expiresAt)>now)for(const scope of r.admission.scopes)active.set(scope.id,(active.get(scope.id)??0)+1);
+    const pools=new Map<string,Map<string,string>>();
+    for(const id of scopeIds){
+      const source=poolCounterSource(id);
+      if(!source)continue;
+      const byPool=pools.get(source.parent)??new Map<string,string>();
+      byPool.set(source.poolId,id);pools.set(source.parent,byPool);
+    }
+    const increment=(id:string)=>active.set(id,(active.get(id)??0)+1);
+    for(const r of this.reservationsByRequest.values()){
+      if(r.finalized||Date.parse(r.expiresAt)<=now)continue;
+      for(const scope of r.admission.scopes){
+        if(scope.kind!=='capacity-pool')increment(scope.id);
+        const poolId=r.admission.route?.poolId;
+        const poolScope=poolId&&pools.get(scope.id)?.get(poolId);
+        if(poolScope)increment(poolScope);
+      }
+    }
     return {collectedAt:new Date(now).toISOString(),windowStart:new Date(start).toISOString(),windowEnd:new Date(start+60000).toISOString(),rows:[...new Set(scopeIds)].map(scopeId=>{
       const window=this.admissionWindows.get(scopeId);
       return {scopeId,requests:window?.start===start?window.requests:0,tokens:window?.start===start?window.tokens:0,active:active.get(scopeId)??0};

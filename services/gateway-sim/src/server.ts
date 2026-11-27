@@ -15,6 +15,7 @@ import {ProtocolOutput} from './protocol-output.js';
 import {MediaGateway} from './media.js';
 import {NativeProtocolOutput} from './protocol-native.js';
 import {validateChatContent} from './chat-content.js';
+import {authorizationDenial} from './authorization-denial.js';
 import {protocolUrl,extractProtocolUsage} from '@ai-gateway/contracts';
 
 const runtimeMode=validateRuntimeConfig(process.env,'gateway');
@@ -37,7 +38,7 @@ let closing=false,draining=false;
 function corsHeaders(origin?: string): Record<string, string> {
   return { 'access-control-allow-origin': origin && localWebOrigins.has(origin) ? origin : webOrigin,
     'access-control-allow-headers': 'authorization, x-api-key, anthropic-version, anthropic-beta, content-type, idempotency-key, x-request-id, x-price-version, x-retry-of-request-id, traceparent',
-    'access-control-allow-methods': 'GET, POST, OPTIONS', 'access-control-expose-headers': 'x-request-id, x-trace-id, x-atlas-protocol-mode', vary: 'Origin' };
+    'access-control-allow-methods': 'GET, POST, OPTIONS', 'access-control-expose-headers': 'x-request-id, x-trace-id, x-atlas-protocol-mode, Retry-After', vary: 'Origin' };
 }
 function sendJson(response: ServerResponse, status: number, value: unknown, origin?: string): void {
   if (response.destroyed || response.writableEnded) return;
@@ -173,7 +174,9 @@ async function handleCompletions(request: IncomingMessage, response: ServerRespo
   if(decision.decision!=='allow'||!decision.reservation) {
     if(decision.decision==='allow'){await defer();reply(503,{error:{type:'authorization_error',message:'authorization response is incomplete'},requestId});return;}
     await forget();
-    reply(decision.reasonCode==='rate_limited'?429:decision.reasonCode==='request_limit_exceeded'?400:decision.reasonCode==='price_unconfigured'?503:403,{error:{type:decision.reasonCode==='safety_policy_violation'?'safety_policy_violation':'policy_denied',code:decision.reasonCode==='safety_policy_violation'?'sensitive_input':decision.reasonCode,message:decision.reasonMessage,...(decision.requestLimits?{details:{requestLimits:decision.requestLimits}}:{})},requestId}); return;
+    const denial=authorizationDenial(decision);
+    if(denial.retryAfter&&!response.headersSent)response.setHeader('Retry-After',denial.retryAfter);
+    reply(denial.status,{error:denial.error,requestId});return;
   }
   if(decision.replayed&&trace)trace.row.replayed=true;
   if(decision.replayed||decision.requestId!==requestId||(decision.admissionAttemptId&&decision.admissionAttemptId!==admissionAttemptId)) {

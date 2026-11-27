@@ -4,6 +4,7 @@ import {ApiError,previewCommand} from './client';
 import {Field,Modal,Status,Table,type Editor,type FieldSpec,type FormValues} from './components';
 import {entryReadiness} from './model-readiness';
 import {routingGuide} from './routing-strategy-guide';
+import {PoolCapacityPreview} from './PoolCapacityPreview';
 
 const steps=['模型池与来源','选择路由策略','核对并创建'] as const;
 const choices=Object.entries(ROUTING_STRATEGIES).map(([value,label])=>({
@@ -16,7 +17,7 @@ export function PoolSetupFlow({editor,data,onCreate,onClose,returnTo,inPage}:{
   editor:Editor;data:PlatformSnapshot;onCreate:(field:FieldSpec,values:FormValues)=>void;onClose:(result?:unknown)=>void;returnTo?:string;inPage:boolean;
 }){
   const [values,setValues]=useState(editor.initial),[step,setStep]=useState(Number(editor.initial.$poolStep)===1?1:0);
-  const [review,setReview]=useState<PlatformCommand|null>(null),[busy,setBusy]=useState(false),[problem,setProblem]=useState(''),[denied,setDenied]=useState(false);
+  const [review,setReview]=useState<{command:PlatformCommand;capacities:unknown}|null>(null),[busy,setBusy]=useState(false),[problem,setProblem]=useState(''),[denied,setDenied]=useState(false);
   const formId=useId(),heading=useRef<HTMLHeadingElement>(null);
   const strategy=String(values.strategy??'') as PoolRouting['strategy'],guide=Object.hasOwn(routingGuide,strategy)?routingGuide[strategy]:undefined;
   const selected=Array.isArray(values.serviceIds)?values.serviceIds:[];
@@ -35,6 +36,7 @@ export function PoolSetupFlow({editor,data,onCreate,onClose,returnTo,inPage}:{
   const rankedBy=strategy==='priority'?'priority':strategy==='weighted'||strategy==='least_busy'?'weight':undefined;
   const isolation=Number(values.failureThreshold)>0;
   const protection=fields.filter(spec=>spec.key.startsWith('pool:'));
+  const capacities=fields.filter(spec=>spec.key.startsWith('share:'));
 
   useEffect(()=>{heading.current?.focus();},[step]);
 
@@ -53,9 +55,9 @@ export function PoolSetupFlow({editor,data,onCreate,onClose,returnTo,inPage}:{
   function move(index:number){setStep(index);setReview(null);setProblem('');}
   function validateSources(){
     if(!String(values.name??'').trim())throw new Error('请填写模型池名称。');
-    if(!selected.length)throw new Error('请至少选择一个未归属其他模型池的模型服务。');
-    if(selected.some(id=>!options.some(option=>option.value===id)||!services.some(service=>service.id===id)||data.pools.some(pool=>pool.entries.some(entry=>entry.serviceId===id)))){
-      throw new Error('有来源已被移除或归属其他模型池，请返回第一步重新选择。');
+    if(!selected.length)throw new Error('请至少选择一个模型服务。');
+    if(selected.some(id=>!options.some(option=>option.value===id)||!services.some(service=>service.id===id))){
+      throw new Error('有来源已被移除，请返回第一步重新选择。');
     }
     if(!sources.length)throw new Error('所选服务暂未提供可纳入的模型。');
   }
@@ -66,7 +68,7 @@ export function PoolSetupFlow({editor,data,onCreate,onClose,returnTo,inPage}:{
       if(!guide)throw new Error('请选择一种路由策略。');
       if(sources.some(row=>row.open&&row.readiness))throw new Error('有来源未达到开放条件。请在模型开放状态中改为暂不开放。');
       const command=editor.review!(values),result=await previewCommand(command);
-      setReview({...command,previewToken:result.previewToken});setStep(2);
+      setReview({command:{...command,previewToken:result.previewToken},capacities:result.impact.poolCapacities});setStep(2);
     }catch(error){
       setProblem(error instanceof Error?error.message:'无法生成创建预览，请重试。');
       setDenied(error instanceof ApiError&&error.status===403);
@@ -75,7 +77,7 @@ export function PoolSetupFlow({editor,data,onCreate,onClose,returnTo,inPage}:{
   async function save(){
     if(!review)return;
     setBusy(true);setProblem('');
-    try{if(await editor.submit(values,review))onClose(editor.getResult?.());}
+    try{if(await editor.submit(values,review.command))onClose(editor.getResult?.());}
     catch(error){
       if(error instanceof ApiError&&error.status===409&&/stale|workspace changed|preview required/i.test(error.message)){
         setReview(null);setProblem('工作区配置已更新，请重新核对后创建。');
@@ -117,6 +119,7 @@ export function PoolSetupFlow({editor,data,onCreate,onClose,returnTo,inPage}:{
           ])}/>
         </section>}
         <details className="disclosure"><summary>使用保护（按需调整）</summary><div className="form-grid">{protection.map(field)}</div></details>
+         {capacities.length>0&&<details className="disclosure"><summary>容量保证（按成本源）</summary><div className="form-grid">{capacities.map(field)}</div></details>}
       </>}
       {step===1&&<>
         <div className="split-pane">
@@ -157,7 +160,8 @@ export function PoolSetupFlow({editor,data,onCreate,onClose,returnTo,inPage}:{
           model.name,row.service.name,rankedBy?String(values[entryKey(rankedBy,row.entry)]):row.readiness??'就绪',
           row.open?<Status value="active" label="开放使用"/>:<Status value="pending" label="暂不开放"/>,
         ]))}/>
-        {!openModels&&<p className="notice">当前模型均暂不开放。可以先创建，稍后在模型池详情中调整开放范围。</p>}
+         <PoolCapacityPreview impact={review?.capacities}/>
+         {!openModels&&<p className="notice">当前模型均暂不开放。可以先创建，稍后在模型池详情中调整开放范围。</p>}
         <details className="disclosure"><summary>模型开放状态（按需调整）</summary>
           <div className="form-grid">{sources.map(row=>{
             const spec=byKey.get(entryKey('open',row.entry));

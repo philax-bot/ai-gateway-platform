@@ -527,6 +527,16 @@ components:
             scopes: {type: array, items: {type: object}}
         reasonMessage: {type: string}
         requestLimits: {$ref: '#/components/schemas/RequestLimitDiagnostic'}
+        capacity:
+          type: object
+          required: [scopeId, metric, reason, kind]
+          properties:
+            scopeId: {type: string}
+            metric: {type: string, enum: [rpm, tpm, concurrency]}
+            reason: {type: string, enum: [guarantee_exhausted, capacity_exhausted]}
+            kind: {type: string, enum: [window_exhausted, concurrency_full, request_exceeds_limit]}
+            retryAt: {type: string, format: date-time, description: Absolute minute-window reset. Absent for concurrency and permanent denials.}
+            retryAfterSeconds: {type: integer, minimum: 1, description: Delay at the time the decision was made. On replay, use retryAt.}
         policyVersion: {type: string}
         replayed: {type: boolean, description: True for an existing authorization; the simulator rejects repeat forwarding with 409.}
         reservation:

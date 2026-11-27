@@ -10,6 +10,7 @@ import type {RequestTrace} from './request-trace.js';
 import {replaceJournalFile} from './journal-file.js';
 import {UpstreamDeadline,gatewayTimeouts} from './upstream-timeout.js';
 import {readMediaInput,mediaTokenUsage,validMediaResponse} from './media-input.js';
+import {authorizationDenial} from './authorization-denial.js';
 type Credential={identity:AuthorizeRequest['identity'];purpose:AuthorizeRequest['purpose'];guardrailPolicy?:GuardrailPolicy};
 type Rpc=<T>(path:string,body:unknown)=>Promise<{status:number;value:T}>;
 interface Context {activeUpstreams:Set<AbortController>;rpc:Rpc;journal:SettlementJournal;trace:(r:IncomingMessage)=>RequestTrace|undefined;send:(r:ServerResponse,status:number,value:unknown,origin?:string)=>void;cors:(origin?:string)=>Record<string,string>}
@@ -132,7 +133,12 @@ export class MediaGateway {
     const authorization:AuthorizeRequest={identity:credential.identity,purpose:credential.purpose,requestId,idempotencyKey,admissionAttemptId:attempt,modelId:model,mode:kind,estimatedInputTokens:input.tokens,maxInputTokens:input.maxInputTokens,estimatedUnits:input.units,requestFingerprint:input.fingerprint,policyVersion:'policy-local-1',guardrail:checkGuardrail(credential.guardrailPolicy??defaultGuardrailPolicy(),model,{messages:[{role:'user',content:JSON.stringify(input.body)}]}),...(typeof request.headers['x-price-version']==='string'?{expectedPriceVersion:request.headers['x-price-version']}:{})};
     await this.c.journal.beginAuthorization(authorization);let decision:AuthorizeResponse;
     try{const r=await this.c.rpc<AuthorizeResponse>('/internal/v1/policy/authorize',authorization);if(r.status!==200){if(r.status===400||r.status===409)await this.c.journal.forgetAuthorization(attempt);else await this.c.journal.deferAuthorization(attempt);reply(r.status===400||r.status===409?r.status:503,{error:{type:'authorization_error'}});return;}decision=r.value;}catch{await this.c.journal.deferAuthorization(attempt);reply(503,{error:{type:'control_plane_unavailable'}});return;}
-    if(decision.decision!=='allow'||!decision.reservation){await this.c.journal.forgetAuthorization(attempt);reply(decision.reasonCode==='rate_limited'?429:decision.reasonCode==='price_unconfigured'?503:403,{error:{type:'policy_denied',code:decision.reasonCode,message:decision.reasonMessage}});return;}
+    if(decision.decision!=='allow'||!decision.reservation){
+      await this.c.journal.forgetAuthorization(attempt);
+      const denial=authorizationDenial(decision);
+      if(denial.retryAfter&&!response.headersSent)response.setHeader('Retry-After',denial.retryAfter);
+      reply(denial.status,{error:denial.error});return;
+    }
     if(decision.replayed&&trace)trace.row.replayed=true;
     if(decision.replayed||decision.requestId!==requestId||decision.admissionAttemptId&&decision.admissionAttemptId!==attempt){await this.c.journal.forgetAuthorization(attempt);if(kind==='video'){const old=await this.rpc<MediaJob|null>('find',{requestId:decision.requestId});if(old&&old.identity.subjectId===credential.identity.subjectId&&old.identity.subjectType===credential.identity.subjectType&&old.identity.projectId===credential.identity.projectId&&old.purpose===credential.purpose){reply(200,{...this.publicJob(old),request_id:old.requestId});return;}}reply(409,{error:{type:'request_already_authorized'}});return;}
     const admission=decision.admission,route=admission?.route;

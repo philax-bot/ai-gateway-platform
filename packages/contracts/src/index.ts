@@ -119,6 +119,9 @@ export interface AdmissionScope {
   rpm?: number;
   tpm?: number;
   concurrency?: number;
+  /** Scope family used for capacity-pool reserve accounting; a reserve scope carries no hard limit. */
+  kind?: 'capacity-pool';
+  guarantee?: import('./platform.js').PoolGuarantee;
 }
 export interface AdmissionSnapshot {
   callbackChannelId?:string|null;
@@ -147,6 +150,7 @@ export interface RequestLimitDiagnostic {
 }
 
 export interface AuthorizeResponse {
+  capacity?:import('./capacity.js').CapacityDenial;
   guardrail?: import('./guardrail.js').SafetyEvent;
   /** Owner of the first committed authorization; replays preserve it. */
   admissionAttemptId?: string;

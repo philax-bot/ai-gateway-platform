@@ -73,13 +73,21 @@ export async function checkMetered({cp,gw,model,admin,employeeCookie,managerCook
   const capacityHold=await internal('/internal/v1/policy/authorize',holdInput);check(capacityHold.status===200&&capacityHold.body.decision==='allow','explicit service-capacity admission is held until test release');
   const shared=gatewayRequest({apiKey:managerKey.secret}),sharedResponse=await shared.promise;
   const sharedBody=await sharedResponse.json();check(sharedResponse.status===429&&sharedBody.error.code==='rate_limited',`different entitlements and subjects share their service concurrency (HTTP ${sharedResponse.status})`);
+  check(sharedBody.error.details?.capacity?.kind==='concurrency_full'&&!sharedResponse.headers.has('Retry-After'),'concurrency rejection does not promise a minute reset');
   check((await upstreamRequests(shared.id)).length===0,'shared-capacity denial happens before inference');
   const released=await internal('/internal/v1/usage/settlements',{requestId:holdId,idempotencyKey:`${holdId}:release`,reservationId:capacityHold.body.reservation.reservationId,outcome:'rejected_before_upstream',forwarded:false,usageFinal:true,inputTokens:0,outputTokens:0,completedAt:new Date().toISOString()});check(released.body.status==='released','undispatched test admission is released explicitly');
   const abort=new AbortController(),held=gatewayRequest({stream:true,scenario:'cancel',signal:abort.signal}),heldResponse=await held.promise;
   const reader=heldResponse.body.getReader();await reader.read();abort.abort();try{await reader.cancel();}catch{}
   check((await waitLog(held.id)).billableState==='pending_review','interrupted priced generation retains its unknown hold');
   await configure({limits:{mode:'custom',tpm:20,maxOutputTokens:128}});
-  const tpm=gatewayRequest(),tpmResponse=await tpm.promise;check(tpmResponse.status===429&&(await tpmResponse.json()).error.code==='rate_limited','TPM reserves estimated input plus output cap');
+  const tpm=gatewayRequest(),tpmResponse=await tpm.promise,tpmError=(await tpmResponse.json()).error;
+  check(tpmResponse.status===400&&tpmError.code==='request_limit_exceeded'&&tpmError.details?.capacity?.kind==='request_exceeds_limit'
+    &&!tpmResponse.headers.has('Retry-After'),'a request larger than the full TPM budget is rejected without a retry hint');
+  await configure({limits:{mode:'custom',rpm:1,maxOutputTokens:128}});
+  let rpmResponse=await gatewayRequest().promise;
+  if(rpmResponse.ok){await rpmResponse.text();rpmResponse=await gatewayRequest().promise;}
+  const rpmError=(await rpmResponse.json()).error,retryAfter=Number(rpmResponse.headers.get('Retry-After'));
+  check(rpmResponse.status===429&&rpmError.details?.capacity?.kind==='window_exhausted'&&retryAfter>0&&retryAfter<=60,'minute-window rejection carries Retry-After');
   await configure({prices:[2,null,0.5]});
   const unknown=gatewayRequest(),unknownResponse=await unknown.promise;check(unknownResponse.status===503&&(await unknownResponse.json()).error.code==='price_unconfigured','unknown price is not interpreted as free');
   await configure({prices:[0,0,0]});
