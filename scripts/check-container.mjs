@@ -59,7 +59,7 @@ try{
     environment: {PORT: '4010', HOST: '0.0.0.0', REVIEW_MODEL: 'true'}
     env_file: [{path: ${JSON.stringify(upstreams.replaceAll('\\','/'))}, format: raw}]
     volumes:
-      - ${mount(resolve(root,'postman/mocks/test-model/default.js'),'/mock/default.js')}
+      - ${mount(resolve(root,'postman/mocks/test-model'),'/mock')}
   control-plane:
     environment: {ALLOW_UPSTREAM_VALIDATION: 'true'}
     depends_on:
