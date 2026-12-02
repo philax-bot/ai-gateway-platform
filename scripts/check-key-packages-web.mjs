@@ -18,15 +18,61 @@ export async function checkKeyPackages({cp,gateway,model,web,cdp,evaluate,waitFo
     for(const name of names)await evaluate(`[...document.querySelectorAll('[role="option"]')].find(o=>o.textContent.startsWith(${q(name+' ·')})).click()`);
     await evaluate(`document.querySelector('[role="listbox"]').focus()`);await pressKey('Escape');
   }
-  async function finishKey(name){
+  async function finishKey(name,checkGuide=false){
     await click('继续',dialog);await waitFor(`document.querySelectorAll('dialog[open]').length===2`);
     const preview=await evaluate(`${dialog}.innerText`);check(preview.includes('套餐范围'),'key preview explicitly confirms the package scope');
     await evaluate(`(${dialog}).querySelector('.modal-footer button:last-child').click()`);
     await waitFor(`!!document.getElementById('issued-api-key')`);
-    check(await evaluate(`document.getElementById('issued-api-key').type==='password'`),'issued secret stays masked by default');
-    const secret=await evaluate(`document.getElementById('issued-api-key').value`),key=(await state()).keys.find(k=>k.name===name);
+    check(await evaluate(`document.getElementById('issued-api-key').tagName==='PRE'&&!${dialog}.innerText.includes('Octop')`),'issued secret is selectable block text and has no Octop action');
+    const secret=await evaluate(`document.getElementById('issued-api-key').textContent`),key=(await state()).keys.find(k=>k.name===name);
+    if(checkGuide){
+      await evaluate(`Object.defineProperty(navigator.clipboard,'writeText',{configurable:true,value:async value=>{document.getElementById('issued-api-key').dataset.copied=String(value===document.getElementById('issued-api-key').textContent);}})`);
+      await click('复制密钥',dialog);
+      await waitFor(`${dialog}.querySelector('[role="status"]')?.textContent.includes('已复制密钥')`);
+      check(await evaluate(`document.getElementById('issued-api-key').dataset.copied==='true'`),'copy sends the full key to the clipboard only on request');
+      await evaluate(`delete navigator.clipboard.writeText`);
+      await evaluate(`document.getElementById('issued-api-key').textContent='example_only_for_receipt_layout_0123456789'`);
+      for(const width of [1440,390]){
+        await setViewport(width,width===390?844:1080);
+        const contrast=await evaluate(`(()=>{
+          const key=document.getElementById('issued-api-key'),style=getComputedStyle(key);
+          const luminance=color=>color.match(/\\d+/g).slice(0,3).map(value=>Number(value)/255)
+            .map(value=>value<=0.04045?value/12.92:((value+0.055)/1.055)**2.4)
+            .reduce((result,value,index)=>result+value*[0.2126,0.7152,0.0722][index],0);
+          const a=luminance(style.color),b=luminance(style.backgroundColor);
+          return {ratio:(Math.max(a,b)+0.05)/(Math.min(a,b)+0.05),fits:key.scrollWidth<=key.clientWidth};
+        })()`);
+        check(contrast.ratio>=7&&contrast.fits,`issued key contrast ${contrast.ratio.toFixed(2)}:1 with no clipped text at ${width}px`);
+        await screenshot(`issued-key-receipt-${width}.png`);
+      }
+      await setViewport(1440,1080);
+    }
     await click('我已保存，查看接入指引',dialog);await waitFor(`${dialog}?.querySelector('h2')?.textContent==='编程工具接入'&&${dialog}.innerText.includes('套餐范围')`);
-    check(await evaluate(`${dialog}.innerText.includes('套餐范围')`),'connection guide displays the issued scope');
+    check(await evaluate(`${dialog}.innerText.includes('套餐范围')&&!document.getElementById('issued-api-key')&&!${dialog}.innerText.includes(${q(secret)})&&!${dialog}.innerText.includes('Octop')`),'connection guide shows the key scope without exposing its full value or an Octop entry');
+    if(checkGuide){
+      const guide=`${dialog}.querySelector('[aria-label="编程工具和 API 接入指引"]')`;
+      await waitFor(`!!${guide}`);
+      check(await evaluate(`(()=>{const s=${guide};return s.innerText.indexOf('工具配置')<s.innerText.indexOf('Python 和 curl 调用示例')&&s.querySelector('[aria-label="Claude Code 配置"]').innerText.includes('ANTHROPIC_BASE_URL');})()`),'tool configuration precedes request examples and Claude Code uses the Messages base URL');
+      for(const [label,expected] of [['Codex CLI','wire_api = "responses"'],['WorkBuddy','/v1/chat/completions'],['DeepSeek Harness','signal-atlas']]){
+        await click(label,guide);
+        const section=q('[aria-label="'+label+' 配置"]');
+        check(await evaluate(`${guide}.querySelector(${section})?.innerText.includes(${q(expected)})`),label+' shows its expected provider configuration');
+      }
+      await field('本密钥可用的对话模型','package-second-only');
+      for(const [label,path,auth] of [['Chat Completions','/chat/completions','Authorization'],['OpenAI Responses','/responses','Authorization'],['Anthropic Messages','/messages','anthropic-version']]){
+        await click(label,guide);
+        const examples=q('[aria-label="'+label+' 调用示例"] pre');
+        check(await evaluate(`(()=>{const codes=[...${guide}.querySelectorAll(${examples})];return codes.length===2&&codes.every(code=>code.textContent.includes(${q('/v1'+path)})&&code.textContent.includes(${q(auth)})&&code.textContent.includes('AI_API_KEY')&&code.textContent.includes('package-second-only'));})()`),label+' Python and curl examples use the selected model and correct endpoint');
+      }
+      for(const width of [1440,390]){
+        await setViewport(width,width===390?844:1080);
+        check(await evaluate(`document.documentElement.scrollWidth<=innerWidth&&${dialog}.scrollWidth<=${dialog}.clientWidth`),'connection guide fits at '+width);
+        await click('Claude Code',guide);
+        await evaluate(`${dialog}.querySelector('.modal-body').scrollTop=0`);
+        await screenshot('key-connection-guide-'+width+'.png');
+      }
+      await setViewport(1440,1080);
+    }
     await pressKey('Escape');await waitFor(`!document.querySelector('dialog[open]')`);return {key,secret};
   }
   async function chat(issued,publicModel='test-model'){
@@ -49,7 +95,7 @@ export async function checkKeyPackages({cp,gateway,model,web,cdp,evaluate,waitFo
   check(await evaluate(`${dialog}.innerText.includes('套餐乙模型池')&&${dialog}.innerText.includes('余额 20 元')&&${dialog}.innerText.includes('到期')`),'package choices show model pool, balance and expiration');
   await screenshot('key-packages-1440.png');await setViewport(390,844);
   check(await evaluate(`document.documentElement.scrollWidth<=innerWidth`),'mobile package editor has no page overflow');await screenshot('key-packages-390.png');await setViewport(1440,1080);
-  const fixed=await finishKey('只用套餐乙');check(JSON.stringify(fixed.key.entitlementIds)===JSON.stringify([second.id]),'UI persists selected entitlement identity');
+  const fixed=await finishKey('只用套餐乙',true);check(JSON.stringify(fixed.key.entitlementIds)===JSON.stringify([second.id]),'UI persists selected entitlement identity');
   const models=await fetch(gateway+'/v1/models',{headers:{authorization:'Bearer '+fixed.secret}}).then(r=>r.json());
   check(models.data.some(m=>m.id==='package-second-only'),'scoped key discovers models from its selected package');
   const called=await chat(fixed);assert.equal(called.status,200);

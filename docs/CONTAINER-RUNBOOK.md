@@ -16,12 +16,15 @@
 | `SERVICE_TOKEN` / `BOOTSTRAP_TOKEN` | 两个不同、随机、至少 32 字符的口令，不接受示例占位符 |
 | `ALLOW_UPSTREAM_VALIDATION` / `ALLOW_UPSTREAM_REQUESTS` | 均默认 `false`；获得指定模型服务连接与调用授权后，分别显式启用控制面验证和网关调用 |
 | `UPSTREAM_ENV_FILE` | 可选的私有凭据文件绝对路径；默认查找 `deploy/upstreams.env`，参照对应 example 填写 `UPSTREAM_*` 值，模型服务填写相同的凭据引用名 |
+| `ATLAS_CONTROL_ENV_FILE` | 可选的控制面专用凭据文件。默认查找 `deploy/.env.control-plane`。使用托管凭据或服务内密钥时，在该私有文件配置 `PLATFORM_CREDENTIAL_ENCRYPTION_KEY`，值为 32 字节随机数的标准 Base64 编码。升级时沿用原值 |
 | `TLS_DIRECTORY` | 绝对宿主目录，内含 `fullchain.pem` 和 `privkey.pem`，Nginx UID 101 可读；使用域名匹配、受客户端信任的证书 |
 | `BACKUP_DIRECTORY` | 已存在的绝对宿主目录，运维容器 UID 1000 可写；备份不会进入镜像 |
 
 凭据文件只提供给控制面和网关，不进入 Web、镜像或公开构建变量。值按原文读取，含 `$` / `#` 时不会被 Compose 插值；不要再给值包上引号。新增或变更凭据后，使用 `up -d --force-recreate --wait control-plane gateway web` 一起重建，使环境生效并让 Nginx 重新解析容器地址。
 
 控制面和网关均以非 root 用户运行，不发布宿主端口；Web 发布一个 HTTPS 端口，`/api/` 到控制面、`/v1/` 到网关，`/internal/` 拒绝访问。容器根文件系统只读，临时文件使用 `/tmp`；网关写入 Compose 专属的 `gateway_journal` 持久卷。每个新增网关实例必须另配日记卷，不能直接让多个实例共享同一个目录。
+
+Web 与控制面在专用代理网段分别使用 `.2` 和 `.3`。两者共用 `ATLAS_PROXY_NETWORK_PREFIX` 配置的前缀，控制面只信任该网段中对应 Web 的代理地址。
 
 ## 构建与启动
 
@@ -34,6 +37,17 @@ docker compose --project-name signal-atlas --env-file deploy/runtime.env -f depl
 ```
 
 镜像使用 Node.js 22、pnpm 11.13.1 和 Nginx。控制面健康后才启动网关，两者健康后才启动 HTTPS 入口。Web 构建固化 `PUBLIC_ORIGIN`；修改公开域名或端口后重建 Web，再重建 Web 容器。健康检查和依赖顺序不能替代访问域名、证书信任、网络防火墙和业务调用的验收。
+
+### 更新已有部署
+
+按下文的容器内备份流程保存数据库和网关日记。同步新版本后，在原 Compose 项目下保留私有运行配置、数据库 schema、凭据加密密钥及网关日记卷，先构建镜像，再替换应用容器。
+
+```powershell
+docker compose --project-name signal-atlas --env-file deploy/runtime.env -f deploy/compose.yml build control-plane web
+docker compose --project-name signal-atlas --env-file deploy/runtime.env -f deploy/compose.yml up -d --force-recreate --wait control-plane gateway web
+```
+
+控制面和网关共享服务端镜像。替换后检查三项服务健康，使用既有管理员及密钥核对配置、余额和新请求记录。此流程会短时中断单实例部署的流量。控制面在启动时应用新增迁移，已执行的迁移会保留原账本。
 
 访问 `PUBLIC_ORIGIN`，使用安装口令创建首位管理员，再按模型准备、人员开通引导操作。TLS 由 Nginx 终止，Web/API/在线调用同源，登录 Cookie 保持 `Secure` / `HttpOnly`。不要在浏览器中忽略证书错误来认定正式入口通过。
 

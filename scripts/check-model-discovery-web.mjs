@@ -14,7 +14,7 @@ export async function checkModelDiscovery({cp,web,seeded,cdp,evaluate,waitFor,se
   async function nav(text){
     const mobile=await evaluate(`getComputedStyle(document.querySelector('.personal-menu-button')).display!=='none'`);
     if(mobile){await evaluate(`document.querySelector('.personal-menu-button').focus();document.querySelector('.personal-menu-button').click()`);await waitFor(`!!document.querySelector('dialog[open] .personal-mobile-nav')`);}
-    else if(!['开始使用','可用模型','在线使用','在线 Agent','我的额度'].includes(text))await click('更多⌄','.personal-header');
+    else if(!await evaluate(`[...document.querySelectorAll('.personal-primary button')].some(b=>b.textContent.trim()===${JSON.stringify(text)})`))await click('更多⌄','.personal-header');
     await click(text,mobile?'dialog[open]':'.personal-header');
     await waitFor(`document.querySelector('h1')?.textContent===${JSON.stringify(text)}`);
   }

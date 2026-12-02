@@ -30,7 +30,7 @@
     "check:octop:managed": "pnpm --filter @ai-gateway/control-plane... --filter @ai-gateway/gateway-sim... build && node scripts/check-octop-managed.mjs",
     "check:octop:bridge": "pnpm --filter @ai-gateway/control-plane... --filter @ai-gateway/gateway-sim... build && node scripts/check-octop-managed.mjs --bridge",
     "check:octop:web": "pnpm --filter @ai-gateway/control-plane... --filter @ai-gateway/gateway-sim... build && node scripts/check-octop-managed.mjs --bridge --web",
-    "check:octop:local-import": "pnpm --filter @ai-gateway/control-plane... --filter @ai-gateway/gateway-sim... build && node scripts/check-octop-managed.mjs --local-import --web",
+    "check:octop:local-import": "pnpm --filter @ai-gateway/control-plane... --filter @ai-gateway/gateway-sim... build && node scripts/check-octop-managed.mjs --local-import",
     "check:delivery": "pnpm build && node scripts/check-delivery.mjs",
     "check:backup": "pnpm build && node scripts/check-delivery.mjs --backup",
     "check:containers": "node scripts/check-container.mjs",

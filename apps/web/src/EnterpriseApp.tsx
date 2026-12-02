@@ -19,7 +19,6 @@ import { responsible } from './ApprovalCenter';
 import {approvalFormContext} from './approval-presentation';
 import { AlertWatcher } from './AlertWatcher';
 import { KeyDetails } from './KeyManager';
-import {LocalOctopConnect} from './LocalOctopConnect';
 import {PersonalHeader} from './PersonalHeader';
 import type {OnlineModelRequest} from './Online';
 import { OrganizationImpact } from './OrganizationImpact';
@@ -179,11 +178,12 @@ export function EnterpriseApp(){
         const outcome=result.result as {removed:RetentionCounts};setMessage(`清理已完成：移除 ${retentionTotal(outcome.removed)} 条运行辅助记录，业务凭证与资金保留。`);
       }else if(command.type==='save.service'){
         const service=result.result as {name:string;verification:string};
-        setMessage(`模型服务“${service.name}”保存成功。${service.verification==='passed'?'当前连接验证仍有效。':'下一步请到“模型服务”验证连接，验证通过后再加入模型池开放使用。'}`);
-        setMessageAction({label:service.verification==='passed'?'查看模型服务':'前往验证连接',page:'models'});
+        setMessage(service.verification==='passed'?`模型服务“${service.name}”已保存，当前连接验证仍有效。`:`模型服务“${service.name}”的配置已保存，待验证连接。`);
+        setMessageAction({label:service.verification==='passed'?'查看模型服务':'继续验证连接',page:'models'});
       }else if(command.type==='save.pool'&&!command.payload.id){
-        const pool=result.result as {name:string;entries:{open:boolean}[]};
-        setMessage(`模型池“${pool.name}”已创建。${pool.entries.some(entry=>entry.open)?'请核对开放范围。':'来源默认暂不开放，可在模型池详情中调整。'}`);
+        const pool=result.result as {name:string;entries:{open:boolean}[]},open=pool.entries.filter(entry=>entry.open).length;
+        setMessage(`模型池“${pool.name}”已创建，已开放 ${open} / ${pool.entries.length} 个来源。${pool.entries.length-open?`其余 ${pool.entries.length-open} 个暂不开放，不会进入方案范围。`:''}`);
+        if(open)setMessageAction({label:'核对开放范围',page:'pools'});
       }else if(command.type==='save.provider')setMessage('供应商保存成功，可以从对应行接入服务。');
       else if(command.type==='credential.save')setMessage('上游凭据保存成功，可在模型服务中选择；轮换后的关联服务需要重新验证。');
       else if(command.type==='settings.retention')setMessage('保留策略已保存。实际执行方式和最近结果可在下方查看。');
@@ -230,11 +230,16 @@ export function EnterpriseApp(){
     setWorkflowTask(null);workflowTaskOpener.current=null;
     requestAnimationFrame(()=>{if(!revealMessage.current&&opener?.isConnected)opener.focus({preventScroll:true});});
   }
+  function serviceVerification(name:string,passed:boolean){
+    setMessage(passed?`模型服务“${name}”已通过连接验证，可以加入模型池。`:`模型服务“${name}”的配置已保存，待验证连接。`);
+    setMessageAction({label:passed?'查看模型服务':'继续验证连接',page:'models'});
+    revealMessage.current=true;
+  }
   const managesProjects=d.actor.roles.includes('operator')||d.projects.some(p=>p.managerId===d.actor.id&&p.status==='active');
   const availablePages=operationsPages(d.actor);
-  const navigation=isOps?availablePages.primary:['home','available','online','multimodal','media-tasks','agent','quota'];
+  const navigation=isOps?availablePages.primary:['home','online','available','quota','calls','keys','approvals'];
   const modelManagement=isOps?availablePages.models:[];
-  const secondary=isOps?availablePages.secondary:['approvals','keys','calls','projects',...(d.applications.length?['applications']:[]),...(managesProjects?['leaderboard']:[])];
+  const secondary=isOps?availablePages.secondary:['projects',...(d.applications.length?['applications']:[]),...(managesProjects?['leaderboard']:[]),'multimodal','agent','media-tasks'];
   const navLabel=(item:string)=>!isOps&&item==='leaderboard'?'项目用量':!isOps&&!admin&&!d.projects.some(p=>p.managerId===d.actor.id)&&item==='approvals'?'我的申请':labels[item];
   const navItem=(item:string)=><button key={item} className={`nav-link ${page===item?'active':''}`} aria-current={page===item?'page':undefined} onClick={()=>navigate(item)}>{navLabel(item)}</button>;
   const secondaryLabel=isOps?'配置与排查':'工具与协作';
@@ -296,18 +301,36 @@ export function EnterpriseApp(){
         {showWorkflowTask?<section className="heading"><div><span className="eyebrow">模型管理 / {navLabel(page)}</span><h1>{workflowTask.editor.title}</h1></div></section>:<section className="heading"><div><span className="eyebrow">{isOps?'OPERATIONS':'PERSONAL WORKSPACE'}</span><h1>{navLabel(page)}</h1>{v4Shell&&ledes[page]&&<p className="page-lede">{ledes[page]}</p>}</div>{!selfRefreshing&&<button className="ghost" onClick={()=>void refresh()}>刷新数据</button>}</section>}{message&&!showWorkflowTask&&<div ref={messageRef} className="notice" role="status">{message}{messageAction&&<button className="link-button" onClick={()=>navigate(messageAction.page)}>{messageAction.label}</button>}</div>}
         {page!=='monitoring'&&d.callDataQuality==='collection_failed'&&<div className="notice warning" role="alert">调用统计暂不可用，费用待核对数量未知。{isOps?<button className="link-button" onClick={()=>navigate('monitoring')}>检查监控采集 →</button>:'请联系企业运营检查采集。'}</div>}
         {mountedTabs.map(tab=><div key={tab.page} data-page={tab.page} hidden={tab.page!==page||showWorkflowTask} className={desk?'v2-page-enter':''}><WorkspacePages data={d} page={tab.page} targetId={tab.targetId} active={tab.page===page} isOps={isOps} edit={edit} purposeId={purposeId} setPurpose={setPurposeId} setPage={navigate} onlineModelRequest={onlineModelRequest} onUseModel={(purposeId,modelId)=>{setPurposeId(purposeId);setOnlineModelRequest({purposeId,modelId,requestId:crypto.randomUUID()});navigate((d.definitions.find(model=>model.modelId===modelId)?.kind??'chat')==='chat'?'online':'multimodal');}} run={run} refresh={refresh} action={action} detail={(title,content)=>setDetail({title,content})}/></div>)}
-        {workflowTask&&<div hidden={!showWorkflowTask}><EditorFlow editor={workflowTask.editor} data={d} run={run} refresh={refresh} onClose={closeWorkflowTask} inPage/></div>}
+        {workflowTask&&<div hidden={!showWorkflowTask}><EditorFlow editor={workflowTask.editor} data={d} run={run} refresh={refresh} onClose={closeWorkflowTask} onServiceVerification={serviceVerification} inPage/></div>}
       </div>
     </main>
     {docked&&<div className={`${v4Shell?'v4-backdrop':'v3-backdrop'} ${menuOpen?'open':''}`} onClick={closeMenu} aria-hidden="true"/>}
     <AlertWatcher enabled={isOps&&hasPermission(d.actor,'monitoring.write')&&['overview','monitoring'].includes(page)&&!editor&&!pending&&!detail&&!secret} run={run} onOpen={()=>{setOperations(true);setPage('monitoring');}}/>
-    {editor&&<EditorFlow key={editor.title} editor={editor} data={d} run={run} refresh={refresh} onClose={()=>setEditor(null)}/>}
+    {editor&&<EditorFlow key={editor.title} editor={editor} data={d} run={run} refresh={refresh} onClose={()=>setEditor(null)} onServiceVerification={serviceVerification}/>}
     {providerPick&&<ProviderPicker data={d} onClose={()=>setProviderPick(null)} onPick={providerId=>{const pick=providerPick.onPick;setProviderPick(null);pick(providerId);}}/>}
     {pending&&<Modal title={confirmationTitle} onClose={()=>{if(!busy){pending.resolve(null);setPending(null);}}} footer={<><button className="ghost" disabled={busy} onClick={()=>{pending.resolve(null);setPending(null);}}>返回修改</button><button className={(['approval.close','project.reclaim','project.return','application.reclaim','project.end'].includes(pending.command.type)||pending.command.type==='project.members'&&Array.isArray(pending.command.payload.removeMemberIds)&&pending.command.payload.removeMemberIds.length>0||pending.command.payload.handoffKeys==='revoke'&&(pending.preview.impact.objectChange as {ownerChanged?:boolean}|undefined)?.ownerChanged)?'danger-button':'primary'} disabled={busy} onClick={()=>void confirm()}>{busy?'正在执行…':confirmationLabel}</button></>}><Impact pending={pending} data={d}/></Modal>}
-    {secret&&<Modal title="请保存完整密钥" onClose={()=>setSecret(null)} footer={<button className="primary" onClick={()=>{const keyId=secret.keyId;setSecret(null);if(keyId)setDetail({title:'编程工具接入',content:<KeyDetails keyId={keyId} data={d} guideOnly/>});}}>我已保存，查看接入指引</button>}><div className="notice warning">仅本次显示，关闭后无法再次读取。请保存到受控的凭据管理工具。</div><label className="form-field" htmlFor="issued-api-key">完整密钥<PasswordInput id="issued-api-key" value={secret.value} onChange={()=>{}} readOnly autoComplete="off"/></label>{secret.keyId&&<LocalOctopConnect keyId={secret.keyId} issuedSecret={secret.value} canImport={d.keys.some(k=>k.id===secret.keyId&&k.ownerId===d.actor.id&&k.status==='active')}/>}</Modal>}
+    {secret&&<IssuedKeyReceipt value={secret.value} onClose={()=>setSecret(null)} onGuide={()=>{
+      const keyId=secret.keyId;
+      setSecret(null);
+      if(keyId)setDetail({title:'编程工具接入',content:<KeyDetails keyId={keyId} data={d} guideOnly/>});
+    }}/>}
     {detail&&<Modal title={detail.title} onClose={()=>setDetail(null)}>{typeof detail.content==='function'?detail.content(d,edit):detail.content}</Modal>}
     {(desk||!isOps)&&<CommandPalette open={paletteOpen} items={paletteItems} onClose={()=>setPaletteOpen(false)} onSelect={navigate}/>}
   </div></>;
+}
+
+function IssuedKeyReceipt({value,onClose,onGuide}:{value:string;onClose:()=>void;onGuide:()=>void}){
+  const [copyStatus,setCopyStatus]=useState('');
+  async function copy(){
+    try{await navigator.clipboard.writeText(value);setCopyStatus('已复制密钥。');}
+    catch{setCopyStatus('复制失败，请手动选中并复制完整密钥。');}
+  }
+  return <Modal title="请保存完整密钥" onClose={onClose} footer={<button className="primary" onClick={onGuide}>我已保存，查看接入指引</button>}>
+    <div className="notice warning">完整密钥仅在本次签发时显示。请复制并保存到凭据管理工具。</div>
+    <p id="issued-api-key-label">完整密钥</p>
+    <pre id="issued-api-key" className="code-example" aria-labelledby="issued-api-key-label">{value}</pre>
+    <div className="actions"><button type="button" className="ghost" onClick={()=>void copy()}>复制密钥</button>{copyStatus&&<span role="status">{copyStatus}</span>}</div>
+  </Modal>;
 }
 
 function ReviewBanner(){return import.meta.env.VITE_REVIEW_MODE==='true'?<div className="review-banner" role="note">人工审查模式 · 本地模型替身 · {import.meta.env.VITE_REVIEW_STORAGE==='postgres'?'审查数据会保留，重启后可继续':'业务数据在服务重启后清空'}</div>:null;}

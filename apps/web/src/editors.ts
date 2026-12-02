@@ -4,12 +4,13 @@ import { date,endOfDay, toDateInput, type Editor, type FieldSpec, type FormValue
 import { limitFields,limitInitial,readLimits } from './limit-fields';
 import { organizationPath,organizationTree } from './organizations';
 import {approvalFormContext,approvalLabels} from './approval-presentation';
-import {availablePlanModels} from './model-readiness';
+import {availablePlanModels,entryBlock,planReadinessDetail,planRepairResource,rangeProblem} from './model-readiness';
 import {capacityKeyFor} from '@ai-gateway/contracts';
 import {memberLabel} from './person-identity';
 import type {PersonScope} from '@ai-gateway/contracts';
 import {OFFICIAL_MODEL_PRESETS,OFFICIAL_MODEL_REFERENCE_PRICES,officialModelPresetId,type OfficialModelPreset} from '@ai-gateway/contracts';
 import {referencePriceFields,servicePriceCurrency,servicePriceCurrencyKey,serviceReferenceGroup,serviceReferencePrice} from './model-reference-price';
+import {poolModelFieldKey,poolModelSelectionProblem,selectedPoolMappings} from './pool-source-selection';
 
 export type RunCommand=(type:string,payload:Record<string,unknown>,confirm?:boolean|PlatformCommand)=>Promise<unknown|null>;
 const option=(id:string,name:string)=>({value:id,label:name});
@@ -75,7 +76,7 @@ export function makeEditors(d:PlatformSnapshot,run:RunCommand,open:(editor:Edito
       submit:async(v,prepared)=>{const result=await run(type,prepared?.payload??payload(v),prepared??true);if(result===null)return false;saved=result;onSaved?.(result);return true;}};
     const collections={'save.provider':'providers','save.definition':'definitions','save.service':'services','save.pool':'pools','save.plan':'plans','save.organization':'organizations','save.member':'members','save.project':'projects','save.application':'applications','save.rule':'rules'} as const;
     if(type in collections){
-      const collection=collections[type as keyof typeof collections],id=type==='save.pool'?initial.id||undefined:transform(initial).id;
+      const collection=collections[type as keyof typeof collections],id=type==='save.pool'||type==='save.plan'?initial.id||undefined:transform(initial).id;
       editor.rebuild=latest=>rebuildWith(latest,next=>{
         if(id&&!latest[collection]?.some(value=>value.id===id))throw new Error('原对象已删除或不在当前权限范围，不能恢复编辑。');
         switch(type){
@@ -96,11 +97,26 @@ export function makeEditors(d:PlatformSnapshot,run:RunCommand,open:(editor:Edito
     else if(type==='settings.update'&&'personalDefaultPoolId' in initial)editor.rebuild=latest=>rebuildWith(latest,next=>next.defaults());
     open(editor);
   }
-  function rangeFields():FieldSpec[]{return [
-    {key:'poolId',label:'模型池',type:'select',required:true,options:d.pools.map(p=>option(p.id,p.name))},
-    {key:'rangeMode',label:'模型范围',type:'select',required:true,options:[option('follow','跟随模型池'),option('specific','仅开放指定模型')]},
-    {key:'definitionIds',label:'指定模型',type:'multiple',options:d.definitions.map(m=>option(m.id,memberLabel(d,m.id))),show:v=>v.rangeMode==='specific',help:'仅选择当前池内模型；后续新增模型不会自动扩大本范围。'},
-  ];}
+  /* 候选只放现在真的能开通的模型池：模型池没开放模型，方案、项目、应用选中后都是死配置。 */
+  function rangeFields(current?:{poolId:string;definitionIds:string[]},allowRepair=false):FieldSpec[]{
+    const usableCount=(poolId:string)=>(d.pools.find(item=>item.id===poolId)?.entries??[]).filter(entry=>!entryBlock(d,entry)).length;
+    const candidates=d.pools.filter(pool=>allowRepair||usableCount(pool.id)>0||pool.id===current?.poolId);
+    const hiddenPools=d.pools.filter(pool=>usableCount(pool.id)===0&&pool.id!==current?.poolId);
+    const poolHelp=hiddenPools.length
+      ?`只列出已有开放且就绪模型的池。${hiddenPools.map(pool=>`「${pool.name}」`).join('、')}${hiddenPools.length>1?'还没':'还没有'}开放可用的模型，未列入候选；先在模型池开放模型。`
+      :'只列出已有开放且就绪模型的池。跟随模式会随池的开放范围变化。';
+    return [
+      {key:'poolId',label:'模型池',type:'select',required:true,help:poolHelp,onChange:()=>({definitionIds:[]}),
+        options:candidates.map(pool=>{const usable=usableCount(pool.id);return option(pool.id,`${pool.name} · ${usable?`${usable} 个可开通模型`:'暂无开放可用模型'}`);})},
+      {key:'rangeMode',label:'模型范围',type:'select',required:true,options:[option('follow','跟随模型池'),option('specific','仅开放指定模型')]},
+      {key:'definitionIds',label:'指定模型',type:'multiple',show:v=>v.rangeMode==='specific',
+        optionsWhen:v=>{const pool=d.pools.find(item=>item.id===v.poolId),keep=values(v.definitionIds);
+          return (pool?.entries??[]).filter(entry=>!entryBlock(d,entry)||keep.includes(entry.definitionId))
+            .map(entry=>option(entry.definitionId,`${memberLabel(d,entry.definitionId)}${entryBlock(d,entry)?` · ${entryBlock(d,entry)!.reason}`:''}`));},
+        emptyOptionsLabel:'该池还没有开放且就绪的模型',
+        help:'只列出当前池内已开放且就绪的模型；后续新增模型不会自动扩大本范围。'},
+    ];
+  }
   const readRange=(v:FormValues)=>({poolId:String(v.poolId),mode:String(v.rangeMode),definitionIds:v.rangeMode==='specific'?values(v.definitionIds):[]});
   const rangeInitial=(r?:{poolId:string;mode:string;definitionIds:string[]},project=false):FormValues=>({poolId:r?.poolId??(project?d.settings.projectDefaultPoolId:d.settings.personalDefaultPoolId)??'',rangeMode:r?.mode??'follow',definitionIds:r?.definitionIds??[]});
   const moneyFields:FieldSpec[]=[{key:'amount',label:'金额（CNY）',type:'number',required:true},{key:'expiresAt',label:'有效日期（北京时间，当日结束）',type:'date',required:true}];
@@ -300,21 +316,28 @@ export function makeEditors(d:PlatformSnapshot,run:RunCommand,open:(editor:Edito
         if(pricesOnly)return {serviceId:existing!.id,mappings:payload.mappings.map(({definitionId,inputPrice,outputPrice,cachedInputPrice,costPrice,meter,priceCurrencies})=>({definitionId,inputPrice,outputPrice,cachedInputPrice,costPrice,meter,...(priceCurrencies?{priceCurrencies}:{})}))};
         if(!hasPermission(d.actor,'pricing.write'))payload.mappings=payload.mappings.map(mapping=>{const technical={...mapping} as Record<string,unknown>;for(const key of ['inputPrice','outputPrice','cachedInputPrice','costPrice','meter','priceCurrencies'])delete technical[key];return technical as typeof mapping;});
         return payload;
-      },pricesOnly?'价格变更仅用于新准入的请求。':'填写连接和凭据，选择模型并配置价格。保存后可在「模型服务」验证连接。');
+      },pricesOnly?'价格变更仅用于新准入的请求。':'填写连接和凭据，选择模型并配置价格。连接验证通过后才能完成接入。');
     },
     pricing(existing:ModelService){this.service(existing,undefined,undefined,true);},
-    pool(existing?:ModelPool){
-      /* A source may serve several pools; the wizard lists every service and only reports where else it is used. */
-      const services=d.services;
+    pool(existing?:ModelPool,openSources:readonly NonNullable<RelatedResource['openSource']>[]=[]){
+      const services=d.services.filter(service=>service.verification==='passed'||existing?.entries.some(entry=>entry.serviceId===service.id));
       const usedBy=(serviceId:string)=>d.pools.filter(pool=>pool.id!==existing?.id&&pool.entries.some(entry=>entry.serviceId===serviceId)).map(pool=>pool.name);
       const fields:FieldSpec[]=[{key:'name',label:'模型池名称',required:true},{key:'strategy',label:'路由策略',type:'select',required:true,options:Object.entries(ROUTING_STRATEGIES).map(([id,name])=>option(id,name))},{key:'failureThreshold',label:'连续故障隔离阈值（0 关闭）',type:'number',required:true,help:'已转发的上游错误、超时或部分失败；业务拒绝不计入。'},{key:'cooldownSeconds',label:'隔离时间（秒）',type:'number',required:true},
-        {key:'serviceIds',label:'纳入的模型服务',type:'multiple',required:!existing,options:services.map(s=>option(s.id,`${s.name} · ${s.mappings.map(m=>d.definitions.find(def=>def.id===m.definitionId)?.name??m.definitionId).join('、')}${!s.active?' · 已停用':s.verification!=='passed'?' · 未通过验证':''}${usedBy(s.id).length?` · 同时用于 ${usedBy(s.id).join('、')}`:''}`)),help:services.length?'同一个服务（同一个模型）可以同时出现在多个模型池，用于不同场景；每个池各自维护开放范围与容量保证。加入服务会纳入其当前提供的全部模型，默认暂不开放。':'还没有模型服务。请先新建服务并完成验证。',create:{kind:'service',label:'新建模型服务并验证，完成后返回'}},
+        {key:'serviceIds',label:'纳入的模型服务',type:'multiple',required:!existing,options:services.map(s=>option(s.id,`${s.name} · ${s.mappings.length} 个模型${!s.active?' · 已停用':s.verification!=='passed'?' · 未通过验证':''}${usedBy(s.id).length?` · 同时用于 ${usedBy(s.id).join('、')}`:''}`)),help:services.length?'新增来源须先通过连接验证。选择服务后，再选择要纳入本池的模型。':'暂无通过验证的模型服务。请先到模型服务验证连接，或在这里新建并验证。',create:{kind:'service',label:'新建模型服务并验证，完成后返回'}},
         ...limitFields('pool','模型池总保护')];
       const initial:FormValues={strategy:existing?(existing.routing?.strategy??'stable'):'',failureThreshold:String(existing?.routing?.failureThreshold??0),cooldownSeconds:String(existing?.routing?.cooldownSeconds??30),id:existing?.id??'',name:existing?.name??'',serviceIds:[...new Set(existing?.entries.map(e=>e.serviceId)??[])],...limitInitial('pool',existing?.limits)};
+      const modelName=(id:string)=>d.definitions.find(def=>def.id===id)?.name??id;
+      for(const service of services){
+        const key=poolModelFieldKey(service.id),savedIds=existing?.entries.filter(entry=>entry.serviceId===service.id).map(entry=>entry.definitionId)??[];
+        initial[key]=service.mappings.filter(mapping=>savedIds.length?savedIds.includes(mapping.definitionId):service.mappings.length===1).map(mapping=>mapping.definitionId);
+        fields.push({key,label:`${service.name} · 纳入模型`,type:'multiple',block:'纳入模型',required:true,
+          options:service.mappings.filter(mapping=>service.verification==='passed'||savedIds.includes(mapping.definitionId)).map(mapping=>option(mapping.definitionId,modelName(mapping.definitionId))),
+          show:v=>values(v.serviceIds).includes(service.id),emptyOptionsLabel:'该服务暂无模型'});
+      }
       /* One guarantee row per cost source: a pool may hold sources from several upstreams, each with its own share. */
       const capacityKeys=[...new Set(services.map(service=>capacityKeyFor(service)))];
       const capacityLabel=(key:string)=>key.startsWith('shared:')?`共享容量 ${d.sharedCapacities?.find(group=>group.id===key.slice(7))?.name??key.slice(7)}`:`独立来源 ${d.services.find(service=>service.id===key.slice(8))?.name??key.slice(8)}`;
-      const selectedKeys=(v:FormValues)=>[...new Set(services.filter(service=>values(v.serviceIds).includes(service.id)).map(service=>capacityKeyFor(service)))];
+      const selectedKeys=(v:FormValues)=>[...new Set(services.filter(service=>selectedPoolMappings(service,v).length).map(service=>capacityKeyFor(service)))];
       for(const key of capacityKeys){
         const previous=existing?.capacities?.find(share=>share.key===key);
          fields.push({key:`share:${key}:tier`,label:`${capacityLabel(key)} · 容量策略`,type:'select',group:'容量保证（按成本源）',options:[option('shared','默认 · 无保证份额'),option('burst','无保证 · 只用剩余额度'),option('reserved','有保证份额')],show:v=>selectedKeys(v).includes(key),help:'策略从下一分钟窗口生效。此前已预占的并发仍计入原池，直到释放。'});
@@ -326,15 +349,30 @@ export function makeEditors(d:PlatformSnapshot,run:RunCommand,open:(editor:Edito
       }
       for(const service of services)for(const mapping of service.mappings){
         const key=`open:${service.id}:${mapping.definitionId}`,entry=existing?.entries.find(e=>e.serviceId===service.id&&e.definitionId===mapping.definitionId);
-        fields.push({key,label:`${service.name} · ${d.definitions.find(def=>def.id===mapping.definitionId)?.name??mapping.definitionId}`,type:'select',options:[option('no','已加入，暂不开放'),option('yes','开放使用')],show:v=>values(v.serviceIds).includes(service.id),group:'模型开放状态（按需调整）'});
-        initial[key]=entry?.open?'yes':'no';
-        for(const [field,label,fallback] of [['weight','分流权重',1],['priority','优先级（数值越小越优先）',0]] as const){fields.push({key:`${field}:${service.id}:${mapping.definitionId}`,label:`${service.name} · ${label}`,type:'number',required:true,show:v=>values(v.serviceIds).includes(service.id),group:'路由权重与优先级'});initial[`${field}:${service.id}:${mapping.definitionId}`]=String(entry?.[field]??fallback);}
+        const show=(v:FormValues)=>selectedPoolMappings(service,v).some(selected=>selected.definitionId===mapping.definitionId);
+        const blocker=entryBlock(d,{serviceId:service.id,definitionId:mapping.definitionId,open:true})?.reason;
+        const options=[option('no','暂不开放'),...(!blocker||entry?.open?[option('yes','开放使用')]:[])];
+        fields.push({key,label:`${service.name} · ${modelName(mapping.definitionId)}`,type:'select',options,show,block:'模型开放状态',help:blocker??'开放后该模型进入池的可用范围，跟随模式的方案、项目与应用会同步纳入。'});
+        const requestedOpen=!blocker&&openSources.some(source=>source.serviceId===service.id&&source.definitionId===mapping.definitionId);
+        initial[key]=(requestedOpen||(entry?.open??!blocker))?'yes':'no';
+        for(const [field,label,fallback] of [['weight','分流权重',1],['priority','优先级（数值越小越优先）',0]] as const){fields.push({key:`${field}:${service.id}:${mapping.definitionId}`,label:`${service.name} · ${label}`,type:'number',required:true,show,group:'路由权重与优先级'});initial[`${field}:${service.id}:${mapping.definitionId}`]=String(entry?.[field]??fallback);}
       }
       edit(existing?'调整模型池':'创建模型池',fields,initial,'save.pool',v=>{
         const selected=values(v.serviceIds).map(id=>{const service=services.find(s=>s.id===id);if(!service)throw new Error('所选模型服务已不可用，请重新打开表单。');return service;});
-        const entries=selected.flatMap(service=>service.mappings.map(mapping=>{
-          return {definitionId:mapping.definitionId,serviceId:service.id,weight:Number(v[`weight:${service.id}:${mapping.definitionId}`]),priority:Number(v[`priority:${service.id}:${mapping.definitionId}`]),open:v[`open:${service.id}:${mapping.definitionId}`]==='yes'};
-        }));
+        const entries=selected.flatMap(service=>{
+          const mappings=selectedPoolMappings(service,v);
+          if(!mappings.length)throw new Error(poolModelSelectionProblem(service));
+          return mappings.map(mapping=>({definitionId:mapping.definitionId,serviceId:service.id,weight:Number(v[`weight:${service.id}:${mapping.definitionId}`]),priority:Number(v[`priority:${service.id}:${mapping.definitionId}`]),open:v[`open:${service.id}:${mapping.definitionId}`]==='yes'}));
+        });
+        /* 没有任何开放模型的池会被方案、项目、应用选中后变成死配置，在保存这一步就拦住。 */
+        if(entries.length&&!entries.some(entry=>entry.open)){
+          const names=entries.map(entry=>`${modelName(entry.definitionId)}（${d.services.find(service=>service.id===entry.serviceId)?.name??entry.serviceId}）`).join('、');
+          if(!existing)throw new Error(`模型池至少要开放一个模型，否则任何开通方案都无法选用它。当前 ${names} 都是“暂不开放”。`);
+          const affected=d.plans.filter(plan=>plan.active&&plan.range.poolId===existing.id);
+          throw new Error(affected.length
+            ?`全部来源改为暂不开放后，${affected.length} 个启用中的方案（${affected.map(plan=>`「${plan.name}」`).join('、')}）会立即无法开通。请至少开放一个模型，或先停用这些方案。`
+            :`模型池至少要开放一个模型。当前 ${names} 都是“暂不开放”，这个池将无法被任何方案、项目或应用使用。`);
+        }
         const capacities=selectedKeys(v).map(key=>{
           const tier=String(v[`share:${key}:tier`]??'shared'),guarantee=Object.fromEntries((['rpm','tpm','concurrency'] as const).filter(metric=>v[`share:${key}:${metric}`]!==''&&v[`share:${key}:${metric}`]!==undefined).map(metric=>[metric,Number(v[`share:${key}:${metric}`])]));
           return {key,tier,...(tier==='reserved'?{guarantee}:{})};
@@ -354,8 +392,37 @@ export function makeEditors(d:PlatformSnapshot,run:RunCommand,open:(editor:Edito
         v=>({id:existing?.id,...(!existing&&v.identifier?{identifier:v.identifier}:{}),name:v.name,active:v.active==='yes',limits:readLimits('shared',v)}),
         '共享容量代表同一份真实上游配额。显式上限保存后对该组后续准入生效；未登记、停用或继承状态一律回落企业默认保护，已预占的请求仍按准入时的作用域结算。');
     },
+    repairResource(resource:RelatedResource){
+      const id=resource.targetId;
+      if(!id)return;
+      if(resource.kind==='pool'){const pool=d.pools.find(item=>item.id===id);if(pool)this.pool(pool,resource.openSource?[resource.openSource]:[]);}
+      else if(resource.kind==='service'||resource.kind==='pricing'){
+        const service=d.services.find(item=>item.id===id);
+        if(service){if(resource.kind==='pricing')this.pricing(service);else this.service(service);}
+      }
+      else if(resource.kind==='definition'){const model=d.definitions.find(item=>item.id===id);if(model)this.definition(model);}
+      else if(resource.kind==='provider'){const provider=modelProviders(d.providers).find(item=>item.id===id);if(provider)this.provider(provider);}
+    },
     plan(existing?:Plan,onSaved?:(plan:Plan)=>void){
-      edit(existing?'编辑个人方案模板':'创建个人开通方案',[{key:'name',label:'方案名称',required:true},...rangeFields(),{key:'amount',label:'每次发放金额（CNY）',type:'number',required:true},{key:'cadence',label:'发放周期',type:'select',options:[option('once','一次性'),option('monthly','每月，不结转')]},{key:'quotaDays',label:'一次性额度有效天数',type:'number',required:true,show:v=>v.cadence==='once'},{key:'entitlementDays',label:'模型权益有效天数',type:'number',required:true},...limitFields('plan','方案默认保护'),{key:'active',label:'方案状态',type:'select',options:yesNo}],{name:existing?.name??'',...rangeInitial(existing?.range),...limitInitial('plan',existing?.limits),active:existing?.active===false?'no':'yes',amount:String(existing?.amount??100),cadence:existing?.cadence??'monthly',quotaDays:String(existing?.quotaDays??30),entitlementDays:String(existing?.entitlementDays??365)},'save.plan',v=>({id:existing?.id,name:v.name,range:readRange(v),amount:Number(v.amount),cadence:v.cadence,active:v.active==='yes',quotaDays:Number(v.quotaDays),entitlementDays:Number(v.entitlementDays),limits:readLimits('plan',v)}),'方案可在后续开通时复用，保存方案本身不发放额度。修改模板产生新版本，已授予权益保留授予时版本。',value=>onSaved?.(value as Plan),undefined,'保存开通方案');
+      const diagnosis=(v:FormValues)=>planReadinessDetail(d,{active:true,range:{...readRange(v),mode:v.rangeMode==='specific'?'specific':'follow'}});
+      const [poolField,...otherRangeFields]=rangeFields(existing?.range,true);
+      poolField.help='方案启用前，所选模型池和范围里需要有可开通的模型。';
+      poolField.helpWhen=v=>{
+        if(!v.poolId||v.active!=='yes')return;
+        const detail=diagnosis(v);
+        if(detail.blocked)return detail.summary??undefined;
+      };
+      poolField.repairWhen=v=>{
+        if(!v.poolId)return;
+        const resource=planRepairResource(d,diagnosis(v).fix);
+        if(resource)return {...resource,label:resource.label+'，完成后返回'};
+      };
+      const initialRange=rangeInitial(existing?.range),validDefault=!diagnosis(initialRange).blocked;
+      edit(existing?'编辑个人方案模板':'创建个人开通方案',[{key:'name',label:'方案名称',required:true},poolField,...otherRangeFields,{key:'amount',label:'每次发放金额（CNY）',type:'number',required:true},{key:'cadence',label:'发放周期',type:'select',options:[option('once','一次性'),option('monthly','每月，不结转')]},{key:'quotaDays',label:'一次性额度有效天数',type:'number',required:true,show:v=>v.cadence==='once'},{key:'entitlementDays',label:'模型权益有效天数',type:'number',required:true},...limitFields('plan','方案默认保护'),{key:'active',label:'方案状态',type:'select',options:yesNo}],{id:existing?.id??'',name:existing?.name??'',...initialRange,poolId:existing||validDefault?initialRange.poolId:'',...limitInitial('plan',existing?.limits),active:existing?.active===false?'no':'yes',amount:String(existing?.amount??100),cadence:existing?.cadence??'monthly',quotaDays:String(existing?.quotaDays??30),entitlementDays:String(existing?.entitlementDays??365)},'save.plan',v=>{
+        const next=readRange(v),problem=v.active==='yes'?rangeProblem(d,next.poolId,next.mode,next.definitionIds):null;
+        if(problem)throw new Error(problem);
+        return {id:existing?.id,name:v.name,range:next,amount:Number(v.amount),cadence:v.cadence,active:v.active==='yes',quotaDays:Number(v.quotaDays),entitlementDays:Number(v.entitlementDays),limits:readLimits('plan',v)};
+      },'保存方案不发放额度。修改模板产生新版本，已授予权益保留授予时版本。',value=>onSaved?.(value as Plan),undefined,'保存开通方案');
     },
     grantPlan(planId?:string,memberId?:string){
       distribute(false,planId,memberId);
@@ -369,7 +436,7 @@ export function makeEditors(d:PlatformSnapshot,run:RunCommand,open:(editor:Edito
     },
     topup(planId?:string,memberId?:string){distribute(true,planId,memberId);},
     project(existing?:Project){
-      edit(existing?'编辑项目':'创建项目',[{key:'name',label:'项目名称',required:true},{key:'description',label:'业务说明',type:'textarea'},{key:'managerId',label:'项目经理',type:'select',required:true,options:members},...initialQuotaFields(()=>!existing),...rangeFields(),...limitFields('project','项目整体保护'),{key:'status',label:'项目状态',type:'select',options:[option('active','启用'),option('paused','暂停')]}],{initialAmount:'',validity:'dated',expiresAt:'',name:existing?.name??'',description:existing?.description??'',managerId:existing?.managerId??'',...rangeInitial(existing?.range,true),...limitInitial('project',existing?.limits),status:existing?.status??'active'},'save.project',v=>({id:existing?.id,...(!existing?{initialAmount:Number(v.initialAmount),expiresAt:readExpiry(v)}:{}),name:v.name,description:v.description,managerId:v.managerId,range:readRange(v),status:v.status,limits:readLimits('project',v)}),'创建时同时发放初始项目预算；添加成员后再分配，成员不会自动获得余额。编辑不改变已有额度。');
+      edit(existing?'编辑项目':'创建项目',[{key:'name',label:'项目名称',required:true},{key:'description',label:'业务说明',type:'textarea'},{key:'managerId',label:'项目经理',type:'select',required:true,options:members},...initialQuotaFields(()=>!existing),...rangeFields(existing?.range),...limitFields('project','项目整体保护'),{key:'status',label:'项目状态',type:'select',options:[option('active','启用'),option('paused','暂停')]}],{initialAmount:'',validity:'dated',expiresAt:'',name:existing?.name??'',description:existing?.description??'',managerId:existing?.managerId??'',...rangeInitial(existing?.range,true),...limitInitial('project',existing?.limits),status:existing?.status??'active'},'save.project',v=>({id:existing?.id,...(!existing?{initialAmount:Number(v.initialAmount),expiresAt:readExpiry(v)}:{}),name:v.name,description:v.description,managerId:v.managerId,range:readRange(v),status:v.status,limits:readLimits('project',v)}),'创建时同时发放初始项目预算；添加成员后再分配，成员不会自动获得余额。编辑不改变已有额度。');
     },
     projectMembers(project:Project){edit('添加项目成员',[{key:'memberIds',label:'有效企业成员',type:'multiple',required:true,options:members.filter(m=>!project.memberIds.includes(m.value))}],{memberIds:[],projectId:project.id},'project.members',v=>({projectId:project.id,memberIds:values(v.memberIds)}),'加入项目只建立成员关系，不自动发放额度。');},
     endProject(project:Project){edit('结束项目并回收未使用余额',[{key:'reason',label:'结束依据',type:'textarea',required:true}],{reason:''},'project.end',v=>({projectId:project.id,reason:v.reason}),'结束为终态。未分配预算与成员未使用余额进入结束回收记录，不转入个人或其他项目。已准入请求按原来源继续结算，后续释放预占也进入回收金额。');},
@@ -378,7 +445,7 @@ export function makeEditors(d:PlatformSnapshot,run:RunCommand,open:(editor:Edito
       const budgets=d.projectBudgets.filter(b=>b.projectId===project.id&&!b.closedAt&&b.availableAmount>0&&Date.parse(b.expiresAt)>Date.now()).sort((a,b)=>Date.parse(a.expiresAt)-Date.parse(b.expiresAt)||a.id.localeCompare(b.id));
       edit('分配项目成员额度',[{key:'sourceBatchId',label:'项目来源批次',type:'select',required:true,options:budgets.map(b=>option(b.id,`${b.availableAmount} 元待分配 · ${date(b.expiresAt)}`))},{key:'memberId',label:'项目成员',type:'select',required:true,options:members.filter(m=>project.memberIds.includes(m.value))},{key:'amount',label:'分配金额（CNY）',type:'number',required:true}],{sourceBatchId:budgets[0]?.id??'',memberId:memberId??'',amount:'',projectId:project.id},'project.allocate',v=>({projectId:project.id,sourceBatchId:v.sourceBatchId,memberId:v.memberId,amount:Number(v.amount)}),'从选定的项目批次转为成员可用额度，继承到期日，不会再次为项目充值。');
     },
-    application(existing?:Application){edit(existing?'编辑应用':'创建独立应用',[{key:'completionChannelId',label:'视频任务完成回调',type:'select',options:(d.notificationChannels??[]).map(channel=>option(channel.id,channel.name)),show:()=>hasPermission(d.actor,'administration.manage'),help:'在运行监控中配置具备签名密钥的 Webhook。该应用的新视频任务完成后投递结果通知。'},{key:'billingMode',label:'计费模式',type:'choice',required:true,options:[option('accounting','记账模式 · 0 元起用，余额可为负'),option('quota','额度模式 · 额度用完即停')],show:()=>!existing,help:'创建后不能直接修改模式。记账转额度需由负责人申请，审批后生效。'},{key:'name',label:'应用名称',required:true},{key:'ownerId',label:'应用负责人',type:'select',required:true,options:members},{key:'handoffKeys',label:'负责人变更时的现有密钥',type:'choice',required:true,options:[option('revoke','吊销旧密钥，重新签发'),option('preserve','保留旧密钥继续使用')],show:v=>!!existing&&v.ownerId!==existing.ownerId,help:'旧负责人可能保存过完整密钥；仅交接管理权限不会撤回已复制的密钥。'},{key:'organizationId',label:'归属组织',type:'select',required:true,options:organizations},...initialQuotaFields(v=>!existing&&v.billingMode==='quota'),{key:'description',label:'接入用途',type:'textarea'},...rangeFields(),...limitFields('application','应用整体保护'),{key:'active',label:'状态',type:'select',options:yesNo}],{completionChannelId:existing?.completionChannelId??'',handoffKeys:'revoke',initialAmount:'',validity:'permanent',expiresAt:'',billingMode:existing?applicationBillingMode(existing):'accounting',name:existing?.name??'',ownerId:existing?.ownerId??'',organizationId:existing?.organizationId??'org-demo',description:existing?.description??'',...rangeInitial(existing?.range),...limitInitial('application',existing?.limits),active:existing?.active===false?'no':'yes'},'save.application',v=>({id:existing?.id,...(!existing&&v.billingMode==='quota'?{initialAmount:Number(v.initialAmount),expiresAt:readExpiry(v)}:{}),completionChannelId:hasPermission(d.actor,'administration.manage')?v.completionChannelId||null:undefined,billingMode:existing?applicationBillingMode(existing):v.billingMode,name:v.name,ownerId:v.ownerId,organizationId:v.organizationId,handoffKeys:v.handoffKeys,description:v.description,range:readRange(v),active:v.active==='yes',limits:readLimits('application',v)}),existing?`当前为${applicationBillingMode(existing)==='accounting'?'记账':'额度'}模式。记账转额度需从应用详情发起申请，审批后生效。`:'记账模式从 0 元开始记账；额度模式创建时同时发放填写的初始额度。不借用负责人的个人或项目余额。');},
+    application(existing?:Application){edit(existing?'编辑应用':'创建独立应用',[{key:'completionChannelId',label:'视频任务完成回调',type:'select',options:(d.notificationChannels??[]).map(channel=>option(channel.id,channel.name)),show:()=>hasPermission(d.actor,'administration.manage'),help:'在运行监控中配置具备签名密钥的 Webhook。该应用的新视频任务完成后投递结果通知。'},{key:'billingMode',label:'计费模式',type:'choice',required:true,options:[option('accounting','记账模式 · 0 元起用，余额可为负'),option('quota','额度模式 · 额度用完即停')],show:()=>!existing,help:'创建后不能直接修改模式。记账转额度需由负责人申请，审批后生效。'},{key:'name',label:'应用名称',required:true},{key:'ownerId',label:'应用负责人',type:'select',required:true,options:members},{key:'handoffKeys',label:'负责人变更时的现有密钥',type:'choice',required:true,options:[option('revoke','吊销旧密钥，重新签发'),option('preserve','保留旧密钥继续使用')],show:v=>!!existing&&v.ownerId!==existing.ownerId,help:'旧负责人可能保存过完整密钥；仅交接管理权限不会撤回已复制的密钥。'},{key:'organizationId',label:'归属组织',type:'select',required:true,options:organizations},...initialQuotaFields(v=>!existing&&v.billingMode==='quota'),{key:'description',label:'接入用途',type:'textarea'},...rangeFields(existing?.range),...limitFields('application','应用整体保护'),{key:'active',label:'状态',type:'select',options:yesNo}],{completionChannelId:existing?.completionChannelId??'',handoffKeys:'revoke',initialAmount:'',validity:'permanent',expiresAt:'',billingMode:existing?applicationBillingMode(existing):'accounting',name:existing?.name??'',ownerId:existing?.ownerId??'',organizationId:existing?.organizationId??'org-demo',description:existing?.description??'',...rangeInitial(existing?.range),...limitInitial('application',existing?.limits),active:existing?.active===false?'no':'yes'},'save.application',v=>({id:existing?.id,...(!existing&&v.billingMode==='quota'?{initialAmount:Number(v.initialAmount),expiresAt:readExpiry(v)}:{}),completionChannelId:hasPermission(d.actor,'administration.manage')?v.completionChannelId||null:undefined,billingMode:existing?applicationBillingMode(existing):v.billingMode,name:v.name,ownerId:v.ownerId,organizationId:v.organizationId,handoffKeys:v.handoffKeys,description:v.description,range:readRange(v),active:v.active==='yes',limits:readLimits('application',v)}),existing?`当前为${applicationBillingMode(existing)==='accounting'?'记账':'额度'}模式。记账转额度需从应用详情发起申请，审批后生效。`:'记账模式从 0 元开始记账；额度模式创建时同时发放填写的初始额度。不借用负责人的个人或项目余额。');},
     key(initialPurpose:'personal'|'project'|'application'='personal',objectId?:string){
       const bound=!!objectId&&initialPurpose!=='personal',name=initialPurpose==='application'?d.applications.find(a=>a.id===objectId)?.name:d.projects.find(p=>p.id===objectId)?.name;
       const fields:FieldSpec[]=[{key:'name',label:'密钥名称',required:true}];

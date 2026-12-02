@@ -4,10 +4,10 @@ import {authorizeCommand} from './command-authorization';
 import {assertCapacityConfiguration,preparePoolCapacities} from '../store/capacity-isolation';
 import {ROLE_LABELS} from '@ai-gateway/contracts';
 import {modelKind,modalityPaths,poolRouting,serviceBaseUrl} from './model-configuration';
-import {modelProviders,OFFICIAL_MODEL_PRESETS,officialModelPresetId,type ModelProvider} from '@ai-gateway/contracts';
+import {modelCatalog,modelProviders,OFFICIAL_MODEL_PRESETS,officialModelPresetId,type ModelProvider, type ModelRange} from '@ai-gateway/contracts';
 import {quotaExpiry,now} from './validation';
 import { BadRequestException, ConflictException, ForbiddenException } from '@nestjs/common';
-import type { AutoRule, Member, ModelService, Plan,SharedCapacity,WorkspaceState } from '@ai-gateway/contracts';
+import type { AutoRule, Member, ModelPool, ModelService, Plan,SharedCapacity,WorkspaceState } from '@ai-gateway/contracts';
 import type { WorkspaceTransaction } from './workspace.repository';
 import { activeMember, availableModels, limits, operator, passwordHash, pick, range, strings, text, amount } from './validation';
 import { endProject, manager, newId, owner, publicMember, valid } from './domain';
@@ -15,6 +15,39 @@ import { saveAlertRule } from './monitoring.domain';
 import { applyAutomatic } from './automatic-onboarding';
 import { prepareOrganizationChange } from './organization-changes';
 import { applicationBillingMode, MODEL_CAPABILITIES, type ModelCapability, type ApplicationBillingMode } from '@ai-gateway/contracts';
+
+export function assertNewPoolSourceVerified(service:ModelService,definitionId:string,previousEntries:ModelPool['entries']){
+  if(service.verification!=='passed'&&!previousEntries.some(entry=>entry.serviceId===service.id&&entry.definitionId===definitionId)){
+    throw new ConflictException(`模型服务「${service.name}」须通过连接验证后才能新增为模型池来源。`);
+  }
+}
+
+function readyPoolModels(state:WorkspaceState,pool:ModelPool){
+  return modelCatalog({...state,pools:[pool],definitions:state.definitions.filter(definition=>pool.entries.some(entry=>entry.open&&entry.definitionId===definition.id))})
+    .filter(item=>item.openPoolIds.includes(pool.id)).map(item=>item.definition.id);
+}
+
+function rangeHasReadyModel(ids:string[],range:ModelRange){
+  return ids.some(id=>range.mode==='follow'||range.definitionIds.includes(id));
+}
+
+export function assertPlanRangeReady(state:WorkspaceState,range:ModelRange){
+  const pool=pick(state.pools,range.poolId,'model pool');
+  if(!rangeHasReadyModel(readyPoolModels(state,pool),range)){
+    throw new ConflictException(`模型池「${pool.name}」的所选范围没有开放且就绪的模型。请先修复模型来源或调整范围，再启用方案。`);
+  }
+}
+
+export function assertPoolPreservesPlanReadiness(state:WorkspaceState,previous:ModelPool|undefined,next:ModelPool){
+  if(!previous)return;
+  const plans=state.plans.filter(plan=>plan.active&&plan.range.poolId===previous.id);
+  if(!plans.length)return;
+  const before=readyPoolModels(state,previous),after=readyPoolModels(state,next);
+  const affected=plans.filter(plan=>rangeHasReadyModel(before,plan.range)&&!rangeHasReadyModel(after,plan.range));
+  if(affected.length){
+    throw new ConflictException(`本次调整会使方案 ${affected.map(plan=>`「${plan.name}」`).join('、')}失去最后一个可开通模型。请在对应方案范围保留可用模型，或先调整方案。`);
+  }
+}
 
 export function serviceSharedCapacityId(s:WorkspaceState,value:unknown,previous:string|null):string|null{
   if(value===undefined||value===previous)return previous;
@@ -221,6 +254,7 @@ export async function resourceAction(tx:WorkspaceTransaction,actor:Member,type:s
         if(!value||typeof value!=='object'||Array.isArray(value))throw new BadRequestException('invalid pool entry');
         const e=value as Record<string,unknown>,definition=pick(s.definitions,e.definitionId,'definition'),service=pick(s.services,e.serviceId,'service');
         if(!service.mappings.some(m=>m.definitionId===definition.id))throw new BadRequestException('service does not map this model');
+        assertNewPoolSourceVerified(service,definition.id,existing?.entries??[]);
         if(e.open===true&&(!definition.active||!service.active||service.verification!=='passed'))throw new ConflictException('only active verified model sources can be opened');
         const weight=Number(e.weight??1),priority=Number(e.priority??0);if(!Number.isInteger(weight)||weight<1||weight>1000||!Number.isInteger(priority)||priority<0||priority>100)throw new BadRequestException('invalid routing weight or priority');
         return {definitionId:definition.id,serviceId:service.id,open:e.open===true,...(e.weight!==undefined?{weight}:{}),...(e.priority!==undefined?{priority}:{})};
@@ -229,6 +263,7 @@ export async function resourceAction(tx:WorkspaceTransaction,actor:Member,type:s
       /* A source may serve several pools: pool membership is per (service, model) entry, not an exclusive claim on the service. */
       const poolLimits=limits(p.limits),capacities=preparePoolCapacities(s,existing?.id??null,p.capacities,entries,commandTime);
       const pool={routing:poolRouting(p.routing===undefined?existing?.routing:p.routing),id:existing?.id??newId('pool'),name:text(p.name,'name',100),entries,limits:poolLimits,capacities:capacities.length?capacities:undefined};
+      assertPoolPreservesPlanReadiness(s,existing??undefined,pool);
       assertCapacityConfiguration({...s,pools:[...s.pools.filter(item=>item.id!==pool.id),pool]},commandTime);
       if(existing)Object.assign(existing,pool);else s.pools.push(pool);return pool;
     }
@@ -243,6 +278,7 @@ export async function resourceAction(tx:WorkspaceTransaction,actor:Member,type:s
       if(![quotaDays,entitlementDays].every(v=>Number.isInteger(v)&&v>=1&&v<=3650))throw new BadRequestException('validity days must be between 1 and 3650');
       if(p.cadence!=='once'&&p.cadence!=='monthly')throw new BadRequestException('invalid cadence');
       const plan:Plan={id:existing?.id??newId('plan'),name:text(p.name,'name',100),version:(existing?.version??0)+1,range:range(s,p.range),amount:amount(p.amount),cadence:p.cadence,quotaDays,entitlementDays,active:p.active!==false,limits:limits(p.limits)};
+      if(plan.active)assertPlanRangeReady(s,plan.range);
       if(existing)Object.assign(existing,plan);else s.plans.push(plan);return plan;
     }
     case 'save.rule':{

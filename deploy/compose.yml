@@ -9,6 +9,9 @@ services:
       - path: ${UPSTREAM_ENV_FILE:-./upstreams.env}
         required: false
         format: raw
+      - path: ${ATLAS_CONTROL_ENV_FILE:-./.env.control-plane}
+        required: false
+        format: raw
     environment:
       PLATFORM_MODE: production
       STORE_MODE: postgres
@@ -26,6 +29,7 @@ services:
       default: {}
       web_proxy:
         aliases: [control-plane-web]
+        ipv4_address: ${ATLAS_PROXY_NETWORK_PREFIX:-172.31.254}.3
     restart: unless-stopped
     read_only: true
     tmpfs: [/tmp]

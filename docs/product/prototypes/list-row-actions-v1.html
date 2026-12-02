@@ -1,0 +1,511 @@
+<!doctype html>
+<html lang="zh-CN" data-ui="beacon">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>列表操作列标准 v1 · Signal Atlas</title>
+<!--
+  评审稿（prototype），不进入 apps/web 构建，不复用任何页面级 CSS。
+  这是一条【列级】标准，不是某一页的改版：
+  所有列表的「操作」列共用同一套槽位、同一套宽度、同一套菜单。
+  现状取样来自 apps/web 真实代码：模型服务 5 个动作、应用 4 个、密钥 3 个、
+  已开通权益 3 个、项目 5 个、来源预算 3 个（含行内 danger）、告警规则 2 个、媒体任务 4 个。
+-->
+<style>
+html[data-ui="beacon"]{
+  color-scheme:light;
+  --bg:#f6f5f2; --surface:#ffffff; --surface2:#f1efe9; --surface3:#e7e4dc;
+  --line:#e3dfd6; --line-strong:#cfcabf;
+  --text:#191c22; --muted:#666a75; --azure-faint:#666a75;
+  --action:#5a55d6; --action-ink:#fff; --tint:#eeedfb; --blue:#2b5f8a;
+  --hover:#4b46c4; --strong:#403bb0;
+  --ok:#1f6b50; --ok-soft:#e9f5ee; --warn:#8a5a12; --warn-soft:#fdf3e2;
+  --danger:#a1332a; --danger-soft:#fbecea;
+  --accent-border:#cfcbf3; --control-line:#83868f;
+  --radius-panel:20px; --radius-control:10px; --radius-tag:6px;
+  --mono:"Cascadia Code","SFMono-Regular",Consolas,"Liberation Mono",ui-monospace,monospace;
+  --sans:"Segoe UI Variable Text","Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei","Noto Sans SC",sans-serif;
+  --shadow-panel:0 1px 2px rgba(25,28,34,.04),0 20px 40px -36px rgba(25,28,34,.42);
+  --shadow-float:0 12px 32px -10px rgba(25,28,34,.3),0 2px 6px rgba(25,28,34,.06);
+  --ease:cubic-bezier(.22,.61,.36,1);
+}
+*{box-sizing:border-box}
+body{
+  margin:0;padding:40px 32px 72px;background:var(--bg);color:var(--text);
+  font:14px/1.6 var(--sans);font-variant-numeric:tabular-nums;-webkit-font-smoothing:antialiased;
+}
+.wrap{max-width:1280px;margin:0 auto}
+h1{font-size:30px;line-height:1.25;letter-spacing:-.02em;margin:0 0 8px;font-weight:650}
+h2{font-size:18px;margin:0;font-weight:650}
+h3{font-size:14.5px;margin:0;font-weight:600}
+p{margin:0}
+.lead{color:var(--muted);max-width:84ch}
+.eyebrow{display:block;font:650 10.5px/1 var(--mono);letter-spacing:.14em;color:var(--muted);text-transform:uppercase;margin-bottom:14px}
+.mono{font-family:var(--mono)}
+code{font-family:var(--mono);font-size:12.5px;background:var(--surface2);border-radius:5px;padding:1px 5px}
+
+.panel{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius-panel);box-shadow:var(--shadow-panel);margin-top:22px;overflow:hidden}
+.panel-head{display:flex;align-items:flex-start;gap:16px;padding:20px 24px 16px;border-bottom:1px solid #efece5}
+.panel-head .idx{display:grid;place-items:center;flex:0 0 auto;width:26px;height:26px;border-radius:8px;background:var(--tint);color:var(--strong);font:650 12px/1 var(--mono)}
+.panel-head > div{min-width:0;flex:1}
+.panel-body{padding:20px 24px 24px}
+.note{color:var(--muted);font-size:12.5px;margin-top:6px}
+
+.badge{display:inline-flex;align-items:center;gap:5px;height:22px;padding:0 8px;border-radius:var(--radius-tag);font-size:11px;font-weight:650;white-space:nowrap}
+.tag-ok{background:var(--ok-soft);color:var(--ok)}
+.tag-warn{background:var(--warn-soft);color:var(--warn)}
+.tag-rec{background:var(--action);color:#fff}
+.tag-plain{background:var(--surface2);color:#454a55}
+.count{display:inline-flex;align-items:center;height:22px;padding:0 8px;border-radius:var(--radius-tag);background:var(--surface2);color:var(--muted);font:650 11px/1 var(--mono);letter-spacing:.04em}
+.dot{width:6px;height:6px;border-radius:50%;background:currentColor;flex:0 0 auto}
+
+/* ---------- 表格 ---------- */
+.tablewrap{border:1px solid var(--line);border-radius:14px;background:var(--surface);overflow:visible}
+table{width:100%;border-collapse:collapse;table-layout:fixed}
+th{font:650 10px/1.2 var(--mono);letter-spacing:.1em;text-transform:uppercase;color:var(--muted);text-align:left;padding:11px 12px;background:var(--surface2);border-bottom:1px solid var(--line);white-space:nowrap}
+th:first-child,td:first-child{padding-left:16px}
+th:last-child,td:last-child{padding-right:16px}
+td{padding:12px 12px;border-bottom:1px solid #efece5;font-size:13.5px;line-height:1.5;vertical-align:top}
+tbody tr:last-child td{border-bottom:0}
+tbody tr:hover td{background:#fbfaf7}
+tbody tr:hover td:first-child{box-shadow:inset 3px 0 0 var(--action)}
+.col-obj{width:auto}.col-status{width:32%}.col-act{width:238px}
+.name{display:block;font-weight:600}
+.help{display:block;color:var(--muted);font-size:12px;margin-top:3px}
+.muted-cell{color:var(--azure-faint);font-size:12.5px}
+
+/* ---------- 现状：inline-actions ---------- */
+.before-actions{display:flex;flex-wrap:wrap;gap:12px;align-items:center}
+.before-actions button{padding:3px 0;border:0;background:transparent;color:var(--action);font-size:12.5px;cursor:pointer}
+.before-actions button.danger-button{color:var(--danger);border:1px solid #eed3cf;border-radius:7px;padding:3px 9px;background:#fff}
+.before-actions button:disabled{color:var(--azure-faint);opacity:.55;cursor:not-allowed}
+
+/* ---------- 统一后 ---------- */
+.ra{position:relative;display:flex;align-items:center;justify-content:flex-end;gap:10px;white-space:nowrap}
+.ra-chip{
+  display:inline-flex;align-items:center;gap:6px;height:30px;padding:0 12px;
+  border:1px solid var(--accent-border);border-radius:8px;background:var(--tint);
+  color:var(--strong);font-size:12.5px;font-weight:600;cursor:pointer;
+  transition:background 120ms var(--ease),color 120ms var(--ease),border-color 120ms var(--ease);
+}
+.ra-chip:hover{background:var(--action);border-color:var(--action);color:#fff}
+.ra-chip.is-busy{background:var(--surface3);border-color:var(--line);color:var(--azure-faint);cursor:progress}
+.ra-link{padding:0;border:0;background:transparent;color:var(--action);font-size:12.5px;font-weight:500;cursor:pointer}
+.ra-link:hover{text-decoration:underline;text-underline-offset:3px}
+.ra-link:disabled{color:var(--azure-faint);cursor:not-allowed;text-decoration:none}
+.ra-more{
+  display:grid;place-items:center;width:30px;height:30px;flex:0 0 auto;
+  border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--muted);
+  font-size:15px;line-height:1;cursor:pointer;
+}
+.ra-more:hover{border-color:var(--control-line);background:var(--surface2);color:var(--text)}
+.ra-more[aria-expanded="true"]{background:var(--tint);border-color:var(--accent-border);color:var(--action)}
+.ra-menu{
+  position:absolute;top:calc(100% + 6px);right:0;z-index:30;width:244px;padding:6px;
+  border:1px solid var(--line);border-radius:12px;background:var(--surface);box-shadow:var(--shadow-float);
+}
+.ra-menu.is-static{position:static;width:100%;box-shadow:0 10px 26px -14px rgba(25,28,34,.45)}
+.ra-menu-label{padding:6px 8px 4px;font:650 10px/1.2 var(--mono);letter-spacing:.1em;text-transform:uppercase;color:var(--muted)}
+.ra-menu button{
+  display:flex;align-items:center;justify-content:space-between;gap:10px;width:100%;height:32px;padding:0 8px;
+  border:0;border-radius:7px;background:transparent;color:var(--text);font-size:13px;text-align:left;cursor:pointer;
+}
+.ra-menu button:hover{background:var(--surface2)}
+.ra-menu button .hint{color:var(--muted);font-size:11.5px;font-family:var(--mono)}
+.ra-menu button:disabled{color:#9a9ea8;cursor:not-allowed}
+.ra-menu button:disabled:hover{background:transparent}
+.ra-menu .sep{height:1px;margin:5px 8px;background:var(--line)}
+.ra-menu button.is-danger{color:var(--danger)}
+.ra-menu button.is-danger:hover{background:var(--danger-soft)}
+
+/* ---------- 槽位图解 ---------- */
+.slots{display:grid;grid-template-columns:1fr 200px;gap:26px;align-items:start}
+.slot-stage{background:var(--surface2);border:1px solid var(--line);border-radius:14px;padding:22px 20px}
+.slot-row{display:flex;align-items:center;justify-content:flex-end;gap:10px;padding-bottom:16px;border-bottom:1px solid var(--line)}
+.slot-labels{display:grid;grid-template-columns:1fr;gap:8px;margin-top:14px;font-size:12px;color:var(--muted)}
+.slot-labels div{display:grid;grid-template-columns:auto minmax(0,1fr);gap:10px;align-items:baseline}
+.slot-labels b{color:var(--text);font-weight:600}
+.slot-labels i{font-style:normal;color:var(--strong);font-family:var(--mono);font-size:11px}
+.ruler{display:flex;justify-content:flex-end;gap:10px;margin-top:10px;font:650 10px/1 var(--mono);color:var(--muted);letter-spacing:.04em}
+.ruler span{border-top:1px dashed var(--line-strong);padding-top:5px;text-align:center}
+
+/* ---------- 规则 / 清单 ---------- */
+.grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:22px}
+.spec{display:grid;gap:10px;margin:0;padding:0;list-style:none}
+.spec li{display:grid;grid-template-columns:104px minmax(0,1fr);gap:12px;padding-bottom:10px;border-bottom:1px dashed var(--line);font-size:13px;align-items:baseline}
+.spec li:last-child{border-bottom:0;padding-bottom:0}
+.spec b{font:650 11px/1.5 var(--mono);letter-spacing:.06em;color:var(--muted);text-transform:uppercase}
+.maptable td,.maptable th{font-size:12.5px;padding:9px 12px}
+.maptable td{font-family:var(--sans)}
+.maptable .mono{font-family:var(--mono);font-size:12px}
+.pages{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px 22px;margin:10px 0 0;padding:0;list-style:none;font-size:12.5px;color:var(--muted)}
+.pages li{display:flex;justify-content:space-between;gap:10px;padding:6px 0;border-bottom:1px dashed var(--line)}
+.pages b{color:var(--text);font-weight:600}
+.pages span{font-family:var(--mono);font-size:11.5px}
+.verdict{display:flex;align-items:flex-start;gap:10px;padding:14px 16px;border-radius:12px;background:var(--warn-soft);color:#5f3d09;font-size:13px;margin-top:16px}
+.verdict strong{color:var(--warn)}
+.stage-trigger{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:8px;font-size:12.5px}
+.mini-note{color:var(--muted);font-size:12px;margin-top:10px}
+.list-head{display:flex;align-items:center;gap:10px;padding:14px 24px;border-bottom:1px solid #efece5;background:#fbfaf7}
+.list-head h3{flex:1}
+.list-body{padding:14px 24px 20px}
+@media (max-width:1000px){ .grid2,.slots{grid-template-columns:1fr} }
+@media (max-width:900px){
+  body{padding:24px 16px 56px}
+  .panel-head,.panel-body,.list-head,.list-body{padding-left:16px;padding-right:16px}
+  .tablewrap{overflow-x:auto}
+  .tablewrap table{min-width:720px}
+  .pages{grid-template-columns:1fr}
+  .spec li{grid-template-columns:92px minmax(0,1fr)}
+}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <span class="eyebrow">Signal Atlas · 操作列标准 v1 · 列级规范</span>
+  <h1>列表「操作」列：一条规则，全站 16 处列表</h1>
+  <p class="lead">问题不在某一页，在操作列本身没有列级规则：动作数量一变，列就从「一句话」变成「两行字」，宽度、层级、行高全部失控。解决办法只有一个——<b>给这一列定死槽位</b>，页面只决定每个槽里放什么，不能决定长什么样。</p>
+
+  <!-- ============ 1 规则 ============ -->
+  <section class="panel">
+    <div class="panel-head">
+      <span class="idx">1</span>
+      <div>
+        <h2>规则：操作列永远一行，最多三个槽</h2>
+        <p class="note">动作 1 个、3 个还是 8 个，列高都是 30px。这是硬约束，不是建议。</p>
+      </div>
+    </div>
+    <div class="panel-body">
+      <div class="slots">
+        <div>
+          <div class="slot-stage">
+            <div class="slot-row">
+              <button class="ra-chip">前往模型池</button>
+              <button class="ra-link">验证连接</button>
+              <button class="ra-more" aria-expanded="false" aria-label="更多操作">⋯</button>
+            </div>
+            <div class="ruler">
+              <span style="flex:0 0 104px">主线 · 可变宽</span>
+              <span style="flex:0 0 64px">次级</span>
+              <span style="flex:0 0 30px">更多</span>
+            </div>
+            <div class="slot-labels">
+              <div><b>主线</b><span>该行最该点的下一步。描边 chip，30px 高，12.5px / 600。<i>每行 1 个，允许缺席</i></span></div>
+              <div><b>次级</b><span>不改配置就能做的那个动作，纯文字链接 12.5px / 500。<i>每行最多 1 个</i></span></div>
+              <div><b>更多</b><span>其余全部。30×30 图标按钮，始终可见。<i>没有剩余动作时整颗不出现</i></span></div>
+            </div>
+          </div>
+        </div>
+        <div>
+          <div class="stage-trigger"><b>展开态</b><span class="ra-more" aria-expanded="true">⋯</span></div>
+          <div class="ra-menu is-static ra-more-host" role="menu" aria-label="更多操作">
+            <div class="ra-menu-label">配置</div>
+            <button role="menuitem">编辑服务与价格</button>
+            <button role="menuitem">调整计价</button>
+            <div class="sep"></div>
+            <div class="ra-menu-label">验证与证据</div>
+            <button role="menuitem" disabled>实际接入验收 <span class="hint">先通过验证</span></button>
+            <button role="menuitem">验证记录 <span class="hint">3 条</span></button>
+            <div class="sep"></div>
+            <div class="ra-menu-label">危险</div>
+            <button role="menuitem" class="is-danger">停用服务</button>
+          </div>
+          <p class="mini-note">组标题 → 常规动作 → 分隔线 → 危险动作。禁用动作保留并写原因。</p>
+        </div>
+      </div>
+
+      <div class="tablewrap" style="margin-top:22px">
+        <table class="maptable">
+          <thead><tr><th style="width:22%">该行可执行动作数</th><th style="width:30%">行内形态</th><th>真实例子</th></tr></thead>
+          <tbody>
+            <tr><td><b>0</b></td><td><span class="mono">—</span></td><td>只读视角下的来源预算、已吊销的密钥</td></tr>
+            <tr><td><b>1</b></td><td>主线 chip</td><td>告警规则 → 编辑规则</td></tr>
+            <tr><td><b>2</b></td><td>主线 chip + 次级链接</td><td>供应商服务 → 编辑服务 · 验证与记录</td></tr>
+            <tr><td><b>3 及以上</b></td><td>主线 chip + 次级链接 + ⋯</td><td>模型服务 5 个 → 3 个槽位；项目 5 个 → 3 个槽位</td></tr>
+            <tr><td><b>全部只读</b></td><td>主线换成文字链接，不给 chip 位</td><td>密钥 → 详情与接入 · ⋯</td></tr>
+            <tr><td><b>含危险动作</b></td><td>危险动作只出现在 ⋯ 内，红色、最底段</td><td>回收额度 / 回收预算 / 取消任务 / 吊销密钥</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="verdict">
+        <span class="dot" style="margin-top:7px;color:var(--warn)"></span>
+        <div><strong>为什么这样能一次修掉"看着像一句话"</strong>：视觉重量只剩一个 chip（其余是细字和一个方框），行内元素数量上限 3，列宽固定 238px，所以永远不会换行；行高由内容列决定，动作不会再顶出第二行。</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ 2 现状 ============ -->
+  <section class="panel">
+    <div class="panel-head">
+      <span class="idx">2</span>
+      <div>
+        <h2>现状：同一种病，六个页面各犯一遍</h2>
+        <p class="note">取样全部来自 <code>apps/web</code> 当前代码，不是夸张画法。</p>
+      </div>
+    </div>
+    <div class="panel-body">
+      <div class="tablewrap">
+        <table>
+          <colgroup><col><col style="width:30%"><col style="width:250px"></colgroup>
+          <thead><tr><th>页面 / 对象</th><th>旁边那一列（不动）</th><th>操作</th></tr></thead>
+          <tbody>
+            <tr>
+              <td><span class="name">模型服务 · 本地审查模型服务</span><span class="help">5 个动作，日常最常用的一页</span></td>
+              <td><span class="badge tag-ok"><i class="dot"></i>验证通过</span><span class="help">三协议未探测：Responses / Messages 暂经 Chat 适配</span></td>
+              <td><div class="before-actions">
+                <button>编辑服务与价格</button><button>验证连接</button><button>调整计价</button><button disabled>实际接入验收</button><button disabled>验证记录</button>
+              </div></td>
+            </tr>
+            <tr>
+              <td><span class="name">项目 · 智能客服升级</span><span class="help">5 个动作，其中 1 个是行内红按钮</span></td>
+              <td><span class="badge tag-ok"><i class="dot"></i>进行中</span><span class="help">8 名成员 · 3 个来源批次</span></td>
+              <td><div class="before-actions">
+                <button>管理项目</button><button>补充额度</button><button class="danger-button">回收预算</button><button>延长有效期</button><button>申请额度</button>
+              </div></td>
+            </tr>
+            <tr>
+              <td><span class="name">媒体任务 · 商品短视频 04</span><span class="help">4 个动作，其中一个也带红框</span></td>
+              <td><span class="badge tag-plain">生成中</span><span class="help">已用 42s · 预计 90s</span></td>
+              <td><div class="before-actions">
+                <button class="danger-button">取消任务</button><button>打开供应商结果</button><button>下载视频</button><button>查看调用记录</button>
+              </div></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="mini-note">三处行内红按钮（回收额度 / 回收预算 / 取消任务）在视觉上和普通链接抢同一行，是最该先收掉的。</p>
+    </div>
+  </section>
+
+  <!-- ============ 3 统一后 ============ -->
+  <section class="panel">
+    <div class="panel-head">
+      <span class="idx">3</span>
+      <div>
+        <h2>统一后：八个真实列表，同一套槽位</h2>
+        <p class="note">列宽固定 238px，右对齐；动作多少都不换行，不撑行高。</p>
+      </div>
+    </div>
+    <div class="panel-body" style="padding-bottom:8px">
+
+      <!-- 模型服务 -->
+      <div class="list-head"><h3>模型服务</h3><span class="count">每行 5 个动作</span></div>
+      <div class="list-body">
+        <div class="tablewrap"><table>
+          <colgroup><col><col class="col-status"><col class="col-act"></colgroup>
+          <thead><tr><th>服务 / 提供模型</th><th>连接状态</th><th style="text-align:right">操作</th></tr></thead>
+          <tbody>
+            <tr><td><span class="name">本地审查模型服务</span><span class="help">http://localhost:4310/v1 · 1 个模型</span></td>
+              <td><span class="badge tag-ok"><i class="dot"></i>验证通过</span><span class="help">计价完整 · 未入池</span></td>
+              <td><div class="ra"><button class="ra-chip">前往模型池</button><button class="ra-link">验证连接</button><button class="ra-more" aria-label="更多操作">⋯</button></div></td></tr>
+            <tr><td><span class="name">deepseek官方</span><span class="help">https://api.deepseek.com/v1 · 1 个模型</span></td>
+              <td><span class="badge tag-ok"><i class="dot"></i>验证通过</span><span class="help">已入池：真实deepseek</span></td>
+              <td><div class="ra"><button class="ra-chip">编辑服务与价格</button><button class="ra-link">验证连接</button><button class="ra-more" aria-label="更多操作">⋯</button></div></td></tr>
+            <tr><td><span class="name">演示-本地模型服务</span><span class="help">http://localhost:4310/v1 · 2 个模型</span></td>
+              <td><span class="badge tag-warn"><i class="dot"></i>计价未齐</span><span class="help">0 / 2 个模型有价格</span></td>
+              <td><div class="ra"><button class="ra-chip">补全 2 个模型计价</button><button class="ra-more" aria-label="更多操作">⋯</button></div></td></tr>
+          </tbody>
+        </table></div>
+      </div>
+
+      <!-- 应用 -->
+      <div class="list-head"><h3>应用</h3><span class="count">每行最多 4 个动作</span></div>
+      <div class="list-body">
+        <div class="tablewrap"><table>
+          <colgroup><col><col class="col-status"><col class="col-act"></colgroup>
+          <thead><tr><th>应用</th><th>状态与额度</th><th style="text-align:right">操作</th></tr></thead>
+          <tbody>
+            <tr><td><span class="name">知识库问答助手</span><span class="help">负责人 张伟 · 额度模式</span></td>
+              <td><span class="badge tag-ok"><i class="dot"></i>启用</span><span class="help">可用 ¥8,420.00 · 2 个有效 Key</span></td>
+              <td><div class="ra"><button class="ra-chip">进入接入</button><button class="ra-link">签发密钥</button><button class="ra-more" aria-label="更多操作">⋯</button></div></td></tr>
+            <tr><td><span class="name">内部数据看板</span><span class="help">负责人 李娜 · 记账模式</span></td>
+              <td><span class="badge tag-ok"><i class="dot"></i>启用</span><span class="help">记账余额 ¥1,204.00 · 1 个有效 Key</span></td>
+              <td><div class="ra"><button class="ra-chip">进入接入</button><button class="ra-link">签发密钥</button><button class="ra-more" aria-label="更多操作">⋯</button></div></td></tr>
+            <tr><td><span class="name">供应商比价工具</span><span class="help">负责人 王强 · 已暂停</span></td>
+              <td><span class="badge tag-plain">已暂停</span><span class="help">暂停期间 Key 不可用</span></td>
+              <td><div class="ra"><button class="ra-chip">进入接入</button><button class="ra-more" aria-label="更多操作">⋯</button></div></td></tr>
+          </tbody>
+        </table></div>
+      </div>
+
+      <!-- 密钥 -->
+      <div class="list-head"><h3>密钥</h3><span class="count">每行 3 个动作 · 含吊销</span></div>
+      <div class="list-body">
+        <div class="tablewrap"><table>
+          <colgroup><col><col class="col-status"><col class="col-act"></colgroup>
+          <thead><tr><th>密钥</th><th>状态 / 到期</th><th style="text-align:right">操作</th></tr></thead>
+          <tbody>
+            <tr><td><span class="name">prod-gateway</span><span class="help">sk-••••7f2a · 运营空间</span></td>
+              <td><span class="badge tag-ok"><i class="dot"></i>已启用</span><span class="help">2027-03-01 到期 · 最近使用 2 分钟前</span></td>
+              <td><div class="ra"><button class="ra-link">详情与接入</button><button class="ra-more" aria-label="更多操作">⋯</button></div></td></tr>
+            <tr><td><span class="name">demo-key</span><span class="help">sk-••••1c90 · 项目额度</span></td>
+              <td><span class="badge tag-ok"><i class="dot"></i>已启用</span><span class="help">7 天内到期</span></td>
+              <td><div class="ra"><button class="ra-link">详情与接入</button><button class="ra-more" aria-label="更多操作">⋯</button></div></td></tr>
+            <tr><td><span class="name">old-key</span><span class="help">sk-••••44bd · 已停用</span></td>
+              <td><span class="badge tag-plain">已停用</span><span class="help">2026-06-30 到期 · 不可调用</span></td>
+              <td><div class="ra"><button class="ra-link">详情与接入</button><button class="ra-more" aria-label="更多操作">⋯</button></div></td></tr>
+          </tbody>
+        </table></div>
+      </div>
+
+      <!-- 已开通权益 -->
+      <div class="list-head"><h3>已开通权益</h3><span class="count">每行最多 3 个动作</span></div>
+      <div class="list-body">
+        <div class="tablewrap"><table>
+          <colgroup><col><col class="col-status"><col class="col-act"></colgroup>
+          <thead><tr><th>成员</th><th>方案与期限</th><th style="text-align:right">操作</th></tr></thead>
+          <tbody>
+            <tr><td><span class="name">张伟</span><span class="help">标准对话包 · v2</span></td>
+              <td><span class="badge tag-ok"><i class="dot"></i>生效中</span><span class="help">2027-01-31 到期 · 有 v3 可迁移</span></td>
+              <td><div class="ra"><button class="ra-chip">追加额度</button><button class="ra-link">迁移版本</button><button class="ra-more" aria-label="更多操作">⋯</button></div></td></tr>
+            <tr><td><span class="name">李娜</span><span class="help">标准对话包 · v3 · 按月</span></td>
+              <td><span class="badge tag-ok"><i class="dot"></i>生效中</span><span class="help">2027-03-31 到期 · 按月继续</span></td>
+              <td><div class="ra"><button class="ra-chip">追加额度</button><button class="ra-more" aria-label="更多操作">⋯</button></div></td></tr>
+          </tbody>
+        </table></div>
+      </div>
+
+      <!-- 项目 -->
+      <div class="list-head"><h3>项目</h3><span class="count">每行最多 5 个动作 · 三种视角</span></div>
+      <div class="list-body">
+        <div class="tablewrap"><table>
+          <colgroup><col><col class="col-status"><col class="col-act"></colgroup>
+          <thead><tr><th>项目</th><th>状态与余额</th><th style="text-align:right">操作</th></tr></thead>
+          <tbody>
+            <tr><td><span class="name">智能客服升级</span><span class="help">运营视角 · 8 名成员</span></td>
+              <td><span class="badge tag-ok"><i class="dot"></i>进行中</span><span class="help">待分配 ¥5,180.00 / 共 ¥45,000.00</span></td>
+              <td><div class="ra"><button class="ra-chip">管理项目</button><button class="ra-link">补充额度</button><button class="ra-more" aria-label="更多操作">⋯</button></div></td></tr>
+            <tr><td><span class="name">模型评测平台</span><span class="help">成员视角 · 张伟</span></td>
+              <td><span class="badge tag-ok"><i class="dot"></i>进行中</span><span class="help">我的可用 ¥860.00</span></td>
+              <td><div class="ra"><button class="ra-chip">查看我的额度</button><button class="ra-link">申请额度</button><button class="ra-more" aria-label="更多操作">⋯</button></div></td></tr>
+            <tr><td><span class="name">旧版客服</span><span class="help">已结束</span></td>
+              <td><span class="badge tag-plain">已结束</span><span class="help">2026-05-31 结算完成</span></td>
+              <td><div class="ra"><button class="ra-link">查看结束记录</button></div></td></tr>
+          </tbody>
+        </table></div>
+      </div>
+
+      <!-- 来源预算 -->
+      <div class="list-head"><h3>来源预算 / 应用额度批次</h3><span class="count">含危险动作 · 只出现在 ⋯ 里</span></div>
+      <div class="list-body">
+        <div class="tablewrap"><table>
+          <colgroup><col><col class="col-status"><col class="col-act"></colgroup>
+          <thead><tr><th>批次</th><th>金额与有效期</th><th style="text-align:right">操作</th></tr></thead>
+          <tbody>
+            <tr><td><span class="name">2026-Q1 补充批次</span><span class="help">累计发放 ¥48,000.00</span></td>
+              <td><span class="badge tag-ok"><i class="dot"></i>可用</span><span class="help">待分配 ¥12,400.00 · 2026-12-31 到期</span></td>
+              <td><div class="ra"><button class="ra-chip">延长有效期</button><button class="ra-more" aria-label="更多操作">⋯</button></div></td></tr>
+            <tr><td><span class="name">2026-Q2 专项批次</span><span class="help">累计发放 ¥120,000.00</span></td>
+              <td><span class="badge tag-ok"><i class="dot"></i>可用</span><span class="help">待分配 ¥64,300.00 · 2027-03-31 到期</span></td>
+              <td><div class="ra"><button class="ra-chip">延长有效期</button><button class="ra-more" aria-label="更多操作">⋯</button></div></td></tr>
+          </tbody>
+        </table></div>
+      </div>
+
+      <!-- 告警规则 -->
+      <div class="list-head"><h3>告警规则</h3><span class="count">每行 2 个动作</span></div>
+      <div class="list-body">
+        <div class="tablewrap"><table>
+          <colgroup><col><col class="col-status"><col class="col-act"></colgroup>
+          <thead><tr><th>规则</th><th>条件与状态</th><th style="text-align:right">操作</th></tr></thead>
+          <tbody>
+            <tr><td><span class="name">高错误率 · 全部模型池</span><span class="help">deepseek官方 / deepseek-flash</span></td>
+              <td><span class="badge tag-ok"><i class="dot"></i>启用</span><span class="help">≥ 5% · 连续 3 次 · 10 分钟</span></td>
+              <td><div class="ra"><button class="ra-chip">编辑规则</button><button class="ra-link">静默 / 恢复通知</button></div></td></tr>
+            <tr><td><span class="name">容量水位 · 生产池</span><span class="help">全部服务</span></td>
+              <td><span class="badge tag-warn"><i class="dot"></i>静默中</span><span class="help">静默至 2026-11-08 09:00</span></td>
+              <td><div class="ra"><button class="ra-chip">编辑规则</button><button class="ra-link">恢复通知</button></div></td></tr>
+          </tbody>
+        </table></div>
+      </div>
+
+      <!-- 媒体任务 -->
+      <div class="list-head"><h3>媒体任务</h3><span class="count">每行最多 4 个动作 · 含取消</span></div>
+      <div class="list-body">
+        <div class="tablewrap"><table>
+          <colgroup><col><col class="col-status"><col class="col-act"></colgroup>
+          <thead><tr><th>任务</th><th>状态</th><th style="text-align:right">操作</th></tr></thead>
+          <tbody>
+            <tr><td><span class="name">商品短视频 04</span><span class="help">生成中 · 预计 90s</span></td>
+              <td><span class="badge tag-plain">生成中</span><span class="help">已用 42s · 尚未产生结果</span></td>
+              <td><div class="ra"><button class="ra-link">查看调用记录</button><button class="ra-more" aria-label="更多操作">⋯</button></div></td></tr>
+            <tr><td><span class="name">客服口播 02</span><span class="help">已完成 · 8s</span></td>
+              <td><span class="badge tag-ok"><i class="dot"></i>已完成</span><span class="help">供应商结果可打开</span></td>
+              <td><div class="ra"><button class="ra-chip is-busy" aria-disabled="true">下载中…</button><button class="ra-link">打开供应商结果</button><button class="ra-more" aria-label="更多操作">⋯</button></div></td></tr>
+          </tbody>
+        </table></div>
+      </div>
+
+    </div>
+  </section>
+
+  <!-- ============ 4 硬规则 ============ -->
+  <section class="panel">
+    <div class="panel-head">
+      <span class="idx">4</span>
+      <div>
+        <h2>硬规则（写进契约，页面无权覆盖）</h2>
+        <p class="note">任何一条被打破，操作列就会退回"换行的一句话"。</p>
+      </div>
+    </div>
+    <div class="panel-body">
+      <div class="grid2">
+        <ul class="spec">
+          <li><b>槽位</b><span>行内元素 ≤ 3：主线 + 次级 + ⋯。第 4 个动作必须进菜单。</span></li>
+          <li><b>不换行</b><span>子元素 <code>white-space:nowrap</code>；列宽固定 238px；动作永不折成第二行。</span></li>
+          <li><b>右对齐</b><span>整簇 <code>justify-content:flex-end</code>，⋯ 落在同一条竖线上；表头「操作」同步右对齐。</span></li>
+          <li><b>危险</b><span>吊销 / 回收 / 取消 / 停用只出现在 ⋯ 内，陶红字，独立分隔段。行内不出现红色按钮。</span></li>
+        </ul>
+        <ul class="spec">
+          <li><b>禁用</b><span>当前不可执行的动作进菜单并写原因；行内不靠灰字表达不可用（灰字和普通字分不开）。</span></li>
+          <li><b>无权限</b><span>动作不渲染，不留灰位（沿用契约 3.9：操作列只放有权限的动作）。</span></li>
+          <li><b>忙碌</b><span>chip 原地换文案并锁定宽度（<code>正在验证…</code> / <code>下载中…</code>），不新起一行、不加 spinner 行。</span></li>
+          <li><b>窄屏</b><span>≤900px 行内只留 ⋯，主线升为菜单首项并保留 chip 样式；菜单占满容器宽度。</span></li>
+        </ul>
+      </div>
+      <div class="grid2" style="margin-top:24px">
+        <div>
+          <h3>组件 API（<code>components.tsx</code> 新增 <code>RowActions</code>）</h3>
+          <div class="ra-menu is-static" style="width:auto;margin-top:10px;box-shadow:none;border-color:var(--line-strong)">
+            <pre style="margin:0;padding:10px 12px;font-family:var(--mono);font-size:11.5px;line-height:1.7;color:#454a55;white-space:pre-wrap">&lt;RowActions
+  primary={{label:'前往模型池', onClick, disabled?, busy?}}
+  secondary={{label:'验证连接', onClick, disabled?}}
+  groups={[
+    {label:'配置',    items:[…]},
+    {label:'验证与证据', items:[…]},
+    {label:'危险',    items:[…], danger:true},
+  ]}
+/&gt;</pre>
+          </div>
+          <p class="mini-note">超过 3 个动作时 <code>primary</code> / <code>secondary</code> 之外的一切必须走 <code>groups</code>；<code>RowActions</code> 内部负责菜单定位、翻转、键盘与 a11y，页面不再手写 <code>.inline-actions</code>。</p>
+        </div>
+        <div>
+          <h3>接入清单（16 处 <code>.inline-actions</code>）</h3>
+          <ul class="pages">
+            <li><b>模型服务</b><span>5 个动作</span></li>
+            <li><b>项目</b><span>最多 5</span></li>
+            <li><b>应用</b><span>最多 4</span></li>
+            <li><b>媒体任务</b><span>最多 4</span></li>
+            <li><b>已开通权益</b><span>最多 3</span></li>
+            <li><b>项目来源预算</b><span>3（含危险）</span></li>
+            <li><b>应用额度批次</b><span>3（含危险）</span></li>
+            <li><b>密钥（两处列表）</b><span>3</span></li>
+            <li><b>供应商服务</b><span>2–3</span></li>
+            <li><b>托管凭据</b><span>2</span></li>
+            <li><b>模型池</b><span>2</span></li>
+            <li><b>告警事件</b><span>2</span></li>
+            <li><b>告警规则</b><span>2</span></li>
+            <li><b>成员目录</b><span>2</span></li>
+            <li><b>自动开通规则</b><span>2</span></li>
+            <li><b>开通方案</b><span>2–3</span></li>
+          </ul>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <p class="note" style="margin-top:26px">这是评审稿：静态渲染，chip / 链接 / ⋯ / 菜单都是最终样式。确认后按这份标准统一改造 16 处列表，同时修掉三处行内红按钮，并补 1440 / 390 走查、键盘路径与契约 3.20。</p>
+</div>
+</body>
+</html>

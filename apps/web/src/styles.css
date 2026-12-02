@@ -167,3 +167,49 @@ input[type="checkbox"]{display:inline-block;width:auto;margin:0}
 
 /* Native fieldset groups keep all shared controls inert during a submitted operation. */
 fieldset.form-fields { border: 0; padding: 0; margin: 0; min-width: 0; }
+
+/* ---------- 3.20 RowActions：表格行操作 ---------- */
+/* 一列一套槽位：主线 chip → 次级链接 → ⋯ 菜单。行内永不折行。 */
+.tablewrap th.col-actions, .tablewrap td.col-actions { text-align: right; }
+.row-actions { display: flex; align-items: center; justify-content: flex-end; gap: 10px; white-space: nowrap; }
+.row-action-chip {
+  display: inline-flex; align-items: center; height: 30px; padding: 0 12px;
+  border: 1px solid var(--line-strong, var(--line)); border-radius: 8px;
+  background: var(--tint, var(--surface2)); color: var(--action);
+  font-size: 12.5px; font-weight: 600; white-space: nowrap;
+}
+.row-action-chip:hover { border-color: var(--action); }
+.row-action-chip[data-busy="true"] {
+  border-color: var(--line); background: var(--surface3, var(--surface2));
+  color: var(--muted); cursor: progress;
+}
+.row-action-link { padding: 0; border: 0; background: transparent; color: var(--action); font-size: 12.5px; font-weight: 500; white-space: nowrap; }
+.row-action-link:hover { text-decoration: underline; text-underline-offset: 3px; }
+.row-action-more {
+  display: grid; place-items: center; flex: 0 0 auto; width: 30px; height: 30px;
+  border: 1px solid var(--line); border-radius: 8px; background: var(--surface);
+  color: var(--muted); font-size: 15px; line-height: 1;
+}
+.row-action-more:hover { border-color: var(--line-strong, var(--line)); background: var(--surface2); color: var(--text); }
+.row-action-more[aria-expanded="true"] { border-color: var(--action); background: var(--tint, var(--surface2)); color: var(--action); }
+.row-action-menu {
+  position: fixed; z-index: 60; width: 244px; padding: 6px;
+  border: 1px solid var(--line); border-radius: 12px; background: var(--surface); color: var(--text);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, .06), 0 24px 60px -24px rgba(0, 0, 0, .45);
+}
+.row-action-label { padding: 6px 8px 4px; color: var(--muted); font-family: ui-monospace, monospace; font-size: 10px; letter-spacing: .1em; text-transform: uppercase; }
+.row-action-sep { height: 1px; margin: 5px 8px; background: var(--line); }
+.row-action-menu button {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  width: 100%; height: 32px; padding: 0 8px; border: 0; border-radius: 7px;
+  background: transparent; color: var(--text); font-size: 13px; text-align: left; white-space: nowrap;
+}
+.row-action-menu button:hover { background: var(--surface2); }
+.row-action-menu button:disabled { opacity: .7; color: var(--muted); cursor: not-allowed; }
+.row-action-menu button:disabled:hover { background: transparent; }
+.row-action-menu button[data-danger="true"] { color: var(--danger); }
+.row-action-menu button[data-danger="true"]:hover { background: var(--v2-clay-soft, var(--surface2)); }
+.row-action-hint { color: var(--muted); font-family: ui-monospace, monospace; font-size: 11.5px; }
+/* 焦点：行内用外扩描边，菜单项用内嵌描边（外扩会把相邻项挤在一起）。 */
+.row-action-chip:focus-visible, .row-action-link:focus-visible, .row-action-more:focus-visible { outline: 2px solid var(--action); outline-offset: 2px; }
+.row-action-menu button:focus-visible { outline: 2px solid var(--action); outline-offset: -2px; }

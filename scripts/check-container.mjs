@@ -3,7 +3,7 @@ import {spawn} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
 import {createServer} from 'node:net';
 import {request as httpsRequest} from 'node:https';
-import {chmod,mkdir,readFile,realpath,rm,writeFile} from 'node:fs/promises';
+import {chmod,mkdir,readdir,readFile,realpath,rm,writeFile} from 'node:fs/promises';
 import {resolve,sep} from 'node:path';
 
 const root=process.cwd(),id=randomUUID(),project='atlas_check_'+id.replaceAll('-','').slice(0,16),runtime=resolve(root,'.runtime'),directory=resolve(runtime,'container-check-'+id);
@@ -82,7 +82,7 @@ volumes:
   let state=(await request('/api/v1/platform/state')).body;check(state.members.length===1&&state.definitions.length===0&&state.quotaBatches.length===0,'production image has no demonstration models, money or accounts');
   async function execute(type,payload){const command={type,payload,idempotencyKey:randomUUID()},preview=await request('/api/v1/platform/preview',command);assert.equal(preview.status,200);const result=await request('/api/v1/platform/commands',{...command,previewToken:preview.body.previewToken});assert.equal(result.status,200);return result.body.result;}
   const definition=await execute('save.definition',{name:'容器本地验证模型',modelId:'test-model',contextTokens:32768});
-  const service=await execute('save.service',{name:'本地模型替身',baseUrl:'http://check-model:4010',credentialRef:'UPSTREAM_CHECK',mappings:[{definitionId:definition.id,upstreamModel:'test-model',inputPrice:2,outputPrice:3,cachedInputPrice:0.5,limits:{mode:'inherit'}}]});
+  const service=await execute('save.service',{name:'本地模型替身',baseUrl:'http://check-model:4010',credentialRef:'UPSTREAM_CHECK',mappings:[{definitionId:definition.id,upstreamModel:'test-model',inputPrice:2,outputPrice:3,cachedInputPrice:0.5,costPrice:{inputPrice:0,outputPrice:0,cachedInputPrice:0},limits:{mode:'inherit'}}]});
   const verified=await request(`/api/v1/platform/services/${service.id}/verify`,{});assert.equal(verified.status,200,'isolated mock validation must be explicitly enabled');check(verified.body.verification==='passed','container control plane reaches configured local model');
   const pool=await execute('save.pool',{name:'容器审查池',entries:[{definitionId:definition.id,serviceId:service.id,open:true}]});
   const plan=await execute('save.plan',{name:'容器审查方案',range:{poolId:pool.id,mode:'follow',definitionIds:[]},amount:10,cadence:'once',quotaDays:30,entitlementDays:30});await execute('distribution.execute',{planId:plan.id,memberIds:[state.actor.id]});
@@ -102,7 +102,8 @@ volumes:
   phase='container native backup';console.log('CHECK stopped-volume backup and native restore inside the isolated Compose network');
   await stack('stop','web','gateway','control-plane');
   await stack('run','--rm','--no-deps','operations','scripts/backup.mjs','backup','--out','/backups/roundtrip','--journal','/journals/gateway-001');
-  const manifest=JSON.parse(await readFile(resolve(backups,'roundtrip/manifest.json'),'utf8'));check(manifest.mode==='production'&&manifest.migrations.length===9&&manifest.journals.length===1,'operations image backs up original schema and stopped persistent journal');
+  const migrationFiles=(await readdir(resolve(root,'apps/control-plane/migrations'))).filter(file=>/^\d+_.+\.sql$/.test(file));
+  const manifest=JSON.parse(await readFile(resolve(backups,'roundtrip/manifest.json'),'utf8'));check(manifest.mode==='production'&&manifest.migrations.length===migrationFiles.length&&manifest.journals.length===1,'operations image backs up original schema and stopped persistent journal');
   // Both schemas belong only to this generated disposable PostgreSQL container.
   await stack('exec','-T','check-db','psql','-U','atlas','-d','atlas_check','-v','ON_ERROR_STOP=1','-c','alter schema signal_atlas rename to signal_atlas_before_restore');
   await stack('run','--rm','--no-deps','operations','scripts/backup.mjs','restore','--from','/backups/roundtrip','--journal-root','/journals/gateway-001/restored');

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 
 // Owned check-web workspace only. All plan writes use the visible editor and preview.
-export async function checkOnboardingPlans({cp,model,web,seeded,cdp,evaluate,waitFor,pressKey,setViewport,screenshot,check}){
+export async function checkOnboardingPlans({cp,model,web,cdp,evaluate,waitFor,pressKey,setViewport,screenshot,check}){
   const q=JSON.stringify,dialog=`[...document.querySelectorAll('dialog[open]')].at(-1)`,page=`document.querySelector('[data-page]:not([hidden])')`;
   async function click(label,scope=page){
     await evaluate(`(()=>{const el=[...(${scope}).querySelectorAll('button,summary')].find(b=>b.getClientRects().length&&b.textContent.trim()===${q(label)});if(!el||el.disabled)throw Error('Missing action: '+${q(label)});el.scrollIntoView({block:'center'});el.focus();el.click();})()`);
@@ -57,13 +57,11 @@ export async function checkOnboardingPlans({cp,model,web,seeded,cdp,evaluate,wai
   await waitFor(`!!document.querySelector('[role="listbox"]')`);
   await evaluate(`[...document.querySelectorAll('[role="option"]')].find(el=>el.textContent.includes('方案回填本地来源')).click()`);
   await evaluate(`document.querySelector('[role="listbox"]')?.focus()`);await pressKey('Escape');
+  check(await value(`方案回填本地来源 · ${definition.name}`)==='yes','a ready source defaults to open when creating a pool inside the plan editor');
   await click('下一步：选择路由策略',dialog);
   await evaluate(`(${dialog}).querySelector('input[type="radio"][value="stable"]').click()`);
   await click('下一步：核对并创建',dialog);
-  await waitFor(`${dialog}?.querySelector('h2')?.textContent==='创建模型池'&&[...(${dialog}).querySelectorAll('summary')].some(s=>s.textContent.includes('模型开放状态'))`);
-  await evaluate(`(()=>{const s=[...(${dialog}).querySelectorAll('summary')].find(s=>s.textContent.includes('模型开放状态'));s.parentElement.open=true;})()`);
-  await field(`方案回填本地来源 · ${definition.name}`,'yes');await click('更新核对',dialog);
-  await waitFor(`(${dialog}).querySelector('.modal-footer .primary').textContent==='创建模型池'`);
+  await waitFor(`(${dialog}).querySelector('.modal-footer .primary')?.textContent==='创建模型池'`);
   await click('创建模型池',dialog);
   await waitFor(`${dialog}?.querySelector('h2')?.textContent==='创建个人开通方案'`);
   const nestedPool=(await state()).pools.find(p=>p.name==='弹窗回填模型池');
@@ -74,16 +72,37 @@ export async function checkOnboardingPlans({cp,model,web,seeded,cdp,evaluate,wai
   let snapshot=await state();
   check(snapshot.entitlements.length===initial.entitlements.length&&snapshot.distributions.length===initial.distributions.length,'creating a plan grants no entitlements or quota distributions');
   await screenshot('plan-selected-1440.png');
-  await click('新建方案');await field('方案名称','暂不可开通方案');await field('模型池',emptyPool.id);await save();await waitFor(`!document.querySelector('dialog[open]')`);
-  check(await evaluate(`${page}.querySelector('.plan-choice input:checked')?.disabled&&${page}.querySelector('[role="alert"]').innerText.includes('模型池尚未纳入模型服务')`),'a newly saved unavailable plan stays visible, selected and explains its blocking reason');
-  check(await evaluate(`[...(${page}).querySelectorAll('button')].find(b=>b.textContent==='预览名单与金额').disabled`),'an unavailable plan cannot start quota distribution');
-  await screenshot('plan-blocked-1440.png');await setViewport(390,844);
-  check(await evaluate(`document.documentElement.scrollWidth<=innerWidth`),'mobile onboarding has no page overflow');await screenshot('plan-blocked-390.png');
-  await click('修改方案');await waitFor(`!!document.querySelector('dialog[open]')`);await screenshot('plan-editor-390.png');
-  await field('模型池',nestedPool.id);await save();await waitFor(`!document.querySelector('dialog[open]')`);
-  check(await evaluate(`![...(${page}).querySelectorAll('button')].find(b=>b.textContent==='预览名单与金额').disabled`),'correcting the pool makes the selected plan usable without resetting the wizard');
+  await click('新建方案');await waitFor(`(${dialog})?.querySelector('h2')?.textContent==='创建个人开通方案'`);
+  await field('方案名称','在表单内修复来源');await field('每次发放金额（CNY）','32');await field('模型池',emptyPool.id);
+  check(await evaluate(`${dialog}.innerText.includes('待配置来源池')&&${dialog}.innerText.includes('还没有纳入任何模型服务')`),'a pool without sources identifies the blocker immediately in the plan editor');
+  await click('保存开通方案',dialog);
+  await waitFor(`${dialog}?.querySelector('[role="alert"]')?.textContent.includes('待配置来源池')`);
+  check(await evaluate(`document.querySelectorAll('dialog[open]').length===1`),'a blocked active plan cannot advance to save confirmation');
+  const blockedPlan={type:'save.plan',payload:{name:'API 阻塞方案',range:{poolId:emptyPool.id,mode:'follow',definitionIds:[]},amount:10,cadence:'once',quotaDays:30,entitlementDays:365,active:true},idempotencyKey:randomUUID()};
+  async function previewFailure(input){
+    return evaluate(`(async()=>{const response=await fetch(${q(cp+'/api/v1/platform/preview')},{method:'POST',credentials:'include',headers:{'content-type':'application/json'},body:${q(JSON.stringify(input))}});return {status:response.status,body:await response.json()};})()`);
+  }
+  check((await previewFailure(blockedPlan)).status===409,'the control plane rejects an active plan with no usable model');
+  await setViewport(390,844);
+  check(await evaluate('document.documentElement.scrollWidth<=innerWidth'),'mobile plan repair has no page overflow');
+  await screenshot('plan-editor-repair-390.png');
+  await click('纳入模型服务，完成后返回',dialog);
+  await waitFor(`${dialog}?.querySelector('h2')?.textContent==='调整模型池'`);
+  await evaluate(`(()=>{const l=[...(${dialog}).querySelectorAll('label')].find(l=>l.textContent.replace(/\\s*\\*$/,'').trim()==='纳入的模型服务');document.getElementById(l.htmlFor).click();})()`);
+  await waitFor(`!!document.querySelector('[role="listbox"]')`);
+  await evaluate(`[...document.querySelectorAll('[role="option"]')].find(el=>el.textContent.includes('方案回填本地来源')).click()`);
+  await evaluate(`document.querySelector('[role="listbox"]')?.focus()`);await pressKey('Escape');
+  check(await value(`方案回填本地来源 · ${definition.name}`)==='yes','a ready source defaults to open when repairing the selected pool');
+  await save('继续');
+  await waitFor(`${dialog}?.querySelector('h2')?.textContent==='创建个人开通方案'`);
+  check(await value('方案名称')==='在表单内修复来源'&&await value('每次发放金额（CNY）')==='32'&&await value('模型池')===emptyPool.id,'repairing the exact selected pool restores the plan draft');
+  await save();await waitFor(`!document.querySelector('dialog[open]')`);
+  check(await evaluate(`${page}.querySelector('.plan-choice input:checked:not(:disabled)')?.closest('label').innerText.includes('在表单内修复来源')`),'the repaired plan is immediately usable');
+  const nestedEntries=(await state()).pools.find(item=>item.id===nestedPool.id).entries;
+  const removal=await previewFailure({type:'save.pool',payload:{...nestedPool,entries:nestedEntries.map(entry=>({...entry,open:false}))},idempotencyKey:randomUUID()});
+  check(removal.status===409&&removal.body.message.includes('就地新建方案'),'closing the last usable model is blocked at the model pool and names the affected active plan');
   await click('预览名单与金额');await waitFor(`!!document.querySelector('dialog[open]')`);
-  check(await evaluate(`${dialog}.innerText.includes('回归员工')&&${dialog}.innerText.includes('暂不可开通方案')`),'distribution still requires a separate people and amount preview');
+  check(await evaluate(`${dialog}.innerText.includes('回归员工')&&${dialog}.innerText.includes('在表单内修复来源')`),'distribution still requires a separate people and amount preview');
   await pressKey('Escape');
   for(const mode of ['beacon','azure','sidebar','next','classic']){
     await setViewport(1440,1080);await cdp.send('Page.navigate',{url:web+'/?ui='+mode});
@@ -97,5 +116,27 @@ export async function checkOnboardingPlans({cp,model,web,seeded,cdp,evaluate,wai
     check(await evaluate(`document.activeElement.textContent==='新建方案'`),`${mode}: keyboard creation and cancel restore focus`);
   }
   snapshot=await state();check(snapshot.entitlements.length===initial.entitlements.length&&snapshot.distributions.length===initial.distributions.length,'cancelled distribution previews leave quota and entitlements unchanged');
+  const planPool=snapshot.pools.find(pool=>pool.id===nestedPool.id);
+  const readyClosedSource={serviceId:source.id,definitionId:definition.id,open:false};
+  await command('save.pool',{...planPool,entries:[...planPool.entries,readyClosedSource]});
+  const savedSource=snapshot.services.find(service=>service.id===extra.id);
+  await command('save.service',{...savedSource,baseUrl:model+'/changed'});
+  await cdp.send('Page.navigate',{url:web+'/?ui=beacon'});await waitFor(`!!document.querySelector('#v4-sidebar')`);
+  await nav('开通方案');
+  const blockedRow=`[...(${page}).querySelectorAll('tbody tr')].find(row=>row.cells[0].textContent.includes('在表单内修复来源'))`;
+  check(await evaluate(`${blockedRow}.innerText.includes('待配置来源池')&&${blockedRow}.innerText.includes('方案回填本地来源')&&${blockedRow}.innerText.includes('来源连接尚未验证通过')`),'a plan blocked after a connection change names its exact pool, model and source in the list');
+  await screenshot('plan-list-blocker-1440.png');
+  await setViewport(390,844);
+  check(await evaluate('document.documentElement.scrollWidth<=innerWidth'),'the blocked plan list has no mobile page overflow');await screenshot('plan-list-blocker-390.png');
+  await click('修复来源服务',blockedRow);
+  await waitFor(`!!document.querySelector('.editor-workflow[aria-label="编辑模型服务"]')`);
+  check(await evaluate(`[...document.querySelectorAll('.editor-workflow input')].some(el=>el.value==='方案回填本地来源')`),'the plan action opens the exact source service for repair');
+  await cdp.send('Page.reload');await waitFor(`!!document.querySelector('#v4-sidebar')`);await nav('开通方案');
+  const closedRow=`[...(${page}).querySelectorAll('tbody tr')].find(row=>row.cells[0].textContent.includes('就地新建方案'))`;
+  await click('开放模型',closedRow);
+  await waitFor(`${dialog}?.querySelector('h2')?.textContent==='调整模型池'`);
+  check(await value(`${source.name} · ${definition.name}`)==='yes','the plan repair preselects the exact ready source to open');
+  await pressKey('Escape');
+  check((await state()).pools.find(pool=>pool.id===nestedPool.id).entries.find(entry=>entry.serviceId===source.id).open===false,'cancelling the plan repair does not change the stored closed status');
   check(cdp.runtimeErrors.length===0,'plan creation, correction and navigation have no uncaught browser errors');
 }

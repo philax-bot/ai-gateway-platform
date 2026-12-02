@@ -588,6 +588,19 @@ html[data-ui="beacon"] .inline-actions { gap: 12px; }
 html[data-ui="beacon"] .inline-actions button { padding: 3px 0; border: 0; background: transparent; color: var(--action); font-size: 12.5px; }
 html[data-ui="beacon"] .inline-actions button:hover { text-decoration: underline; text-underline-offset: 3px; }
 html[data-ui="beacon"] .inline-actions button:disabled { color: var(--azure-faint); text-decoration: none; }
+/* ---------- RowActions（契约 3.20）---------- */
+html[data-ui="beacon"] .row-action-chip { border-color: var(--beacon-accent-border); background: var(--tint); color: var(--v2-primary-strong); }
+html[data-ui="beacon"] .row-action-chip:hover { border-color: var(--action); background: var(--action); color: var(--action-ink); }
+html[data-ui="beacon"] .row-action-chip[data-busy="true"] { border-color: var(--line); background: var(--surface3); color: var(--azure-faint); }
+html[data-ui="beacon"] .row-action-link { color: var(--action); }
+html[data-ui="beacon"] .row-action-more:hover { border-color: var(--beacon-control-line); background: var(--surface2); color: var(--text); }
+html[data-ui="beacon"] .row-action-more[aria-expanded="true"] { border-color: var(--beacon-accent-border); background: var(--tint); color: var(--action); }
+html[data-ui="beacon"] .row-action-menu { box-shadow: 0 12px 32px -10px rgba(25, 28, 34, .3), 0 2px 6px rgba(25, 28, 34, .06); }
+html[data-ui="beacon"] .row-action-menu button[data-danger="true"]:hover { background: var(--v2-clay-soft); }
+html[data-ui="beacon"] .row-action-chip:focus-visible,
+html[data-ui="beacon"] .row-action-link:focus-visible,
+html[data-ui="beacon"] .row-action-more:focus-visible { outline: 2px solid var(--action); outline-offset: 2px; }
+html[data-ui="beacon"] .row-action-menu button:focus-visible { outline: 2px solid var(--action); outline-offset: -2px; border-radius: 7px; }
 html[data-ui="beacon"] .actions { gap: 9px; margin-top: 18px; align-items: center; }
 html[data-ui="beacon"] .icon-button { border-radius: var(--azure-radius); color: var(--muted); }
 html[data-ui="beacon"] .icon-button:hover { background: var(--surface2); color: var(--text); }

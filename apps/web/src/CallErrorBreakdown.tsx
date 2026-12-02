@@ -2,7 +2,7 @@ import {callErrorFilter,describeCallError,hasPermission} from '@ai-gateway/contr
 import type {CallErrorBreakdown as Breakdown,CallLog,CallQuery,PlatformSnapshot} from '@ai-gateway/contracts';
 import { useEffect,useState,type ReactNode } from 'react';
 import { api } from './client';
-import { date,Panel,Status,Table } from './components';
+import { date,Panel,RowActions,Status,Table } from './components';
 import { CallExplorer } from './CallExplorer';
 
 type Props={
@@ -40,7 +40,7 @@ export function CallErrorBreakdown({data,window,readable,active,detail,reconcile
       <>{described.label}{described.known&&<small className="cell-help">{bucket.errorCode}</small>}</>,
       bucket.calls,
       denominator?`${(100*bucket.calls/denominator).toFixed(1)}%`:'—',
-      <button type="button" className="link-button" aria-label={`查看${service(bucket.serviceId)}的${described.label}调用`} onClick={()=>openCalls('异常原因明细',callErrorFilter(bucket,report))}>查看调用</button>,
+      <RowActions name={`${service(bucket.serviceId)} ${described.label}`} primary={{label:'查看调用',onClick:()=>openCalls('异常原因明细',callErrorFilter(bucket,report))}}/>,
     ] as ReactNode[];
   })??[];
   const truncated=!!report&&report.bucketCount>report.buckets.length;
@@ -56,7 +56,7 @@ export function CallErrorBreakdown({data,window,readable,active,detail,reconcile
           <div>客户端取消<strong>{report.cancelled}</strong></div>
           <div>异常中缺少错误码<strong>{report.unknownCode}</strong></div>
         </div>
-        {report.ended?<Table headers={['服务 / 模型','结果','错误原因','笔数','占同类','操作']} empty="本窗口内已结束的调用均无异常或取消。" rows={rows}/>
+        {report.ended?<Table headers={['服务 / 模型','结果','错误原因','笔数','占同类','操作']} actions empty="本窗口内已结束的调用均无异常或取消。" rows={rows}/>
           :<p className="notice" role="status">本窗口没有已结束的调用，样本不足。</p>}
         <div className="inline-actions">
           {truncated&&<span className="secondary">显示前 {report.buckets.length} 类，共 {report.bucketCount} 类。</span>}

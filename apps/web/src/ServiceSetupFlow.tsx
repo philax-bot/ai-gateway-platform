@@ -180,7 +180,7 @@ export function ServiceSetupFlow({editor,onClose,onCreate,returnTo,inPage}:{
             {row.multiplier!==1&&<div><dt>实际计费价（倍率 ×{row.multiplier}）</dt><dd>{row.effective}</dd></div>}</dl>
         </section>)}
         <p className="secondary">Token 价格依次为输入、输出和缓存输入。新请求使用保存后的价格，已准入调用按原快照结算。</p>
-        {!pricingOnly&&<p className="secondary">新增或更改连接后，可在模型服务页验证连接。</p>}
+        {!pricingOnly&&<p className="secondary">保存后，未通过验证的配置会进入连接验证。验证通过后才能完成接入并加入模型池。</p>}
       </>}
     </fieldset>
   </form>;

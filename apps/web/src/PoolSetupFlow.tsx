@@ -5,6 +5,7 @@ import {Field,Modal,Status,Table,type Editor,type FieldSpec,type FormValues} fro
 import {entryReadiness} from './model-readiness';
 import {routingGuide} from './routing-strategy-guide';
 import {PoolCapacityPreview} from './PoolCapacityPreview';
+import {poolModelSelectionProblem,selectedPoolMappings} from './pool-source-selection';
 
 const steps=['模型池与来源','选择路由策略','核对并创建'] as const;
 const choices=Object.entries(ROUTING_STRATEGIES).map(([value,label])=>({
@@ -23,9 +24,10 @@ export function PoolSetupFlow({editor,data,onCreate,onClose,returnTo,inPage}:{
   const selected=Array.isArray(values.serviceIds)?values.serviceIds:[];
   const fields=editor.fields.filter(field=>!field.show||field.show(values));
   const byKey=new Map(fields.map(spec=>[spec.key,spec]));
+  const modelName=(id:string)=>data.definitions.find(model=>model.id===id)?.name??id;
   const options=byKey.get('serviceIds')?.options??[];
   const services=data.services.filter(service=>selected.includes(service.id));
-  const sources=services.flatMap(service=>service.mappings.map(mapping=>{
+  const sources=services.flatMap(service=>selectedPoolMappings(service,values).map(mapping=>{
     const entry={serviceId:service.id,definitionId:mapping.definitionId,open:true};
     return {entry,service,readiness:entryReadiness(data,entry),open:values[entryKey('open',entry)]==='yes'};
   }));
@@ -35,6 +37,9 @@ export function PoolSetupFlow({editor,data,onCreate,onClose,returnTo,inPage}:{
   const openModels=models.filter(model=>model.sources.some(row=>row.open)).length;
   const rankedBy=strategy==='priority'?'priority':strategy==='weighted'||strategy==='least_busy'?'weight':undefined;
   const isolation=Number(values.failureThreshold)>0;
+  const modelFields=fields.filter(spec=>spec.block==='纳入模型');
+  const openFields=fields.filter(spec=>spec.block==='模型开放状态');
+  const closedModels=models.filter(model=>!model.sources.some(row=>row.open));
   const protection=fields.filter(spec=>spec.key.startsWith('pool:'));
   const capacities=fields.filter(spec=>spec.key.startsWith('share:'));
 
@@ -59,14 +64,25 @@ export function PoolSetupFlow({editor,data,onCreate,onClose,returnTo,inPage}:{
     if(selected.some(id=>!options.some(option=>option.value===id)||!services.some(service=>service.id===id))){
       throw new Error('有来源已被移除，请返回第一步重新选择。');
     }
-    if(!sources.length)throw new Error('所选服务暂未提供可纳入的模型。');
+    const missing=services.find(service=>!selectedPoolMappings(service,values).length);
+    if(missing)throw new Error(poolModelSelectionProblem(missing));
+    /* 开放决定就放在选来源这一步：没开放模型时不允许进入下一步，不留到方案里去报错。 */
+    const cannotOpen=sources.filter(row=>row.open&&row.readiness);
+    if(cannotOpen.length){
+      throw new Error(`这些来源还没达到开放条件，请改为暂不开放或先修复：${cannotOpen.map(row=>`${modelName(row.entry.definitionId)}（${row.readiness}）`).join('、')}。`);
+    }
+    if(!sources.some(row=>row.open)){
+      throw new Error(sources.length
+        ?`至少要开放一个模型，否则这个模型池无法被任何开通方案、项目或应用选用。请在“开放使用范围”中把 ${sources.map(row=>modelName(row.entry.definitionId)).join('、')} 中至少一个改为“开放使用”。`
+        :'请先选择要纳入的模型。');
+    }
   }
   async function prepare(){
     setBusy(true);setProblem('');
     try{
       validateSources();
       if(!guide)throw new Error('请选择一种路由策略。');
-      if(sources.some(row=>row.open&&row.readiness))throw new Error('有来源未达到开放条件。请在模型开放状态中改为暂不开放。');
+      if(sources.some(row=>row.open&&row.readiness))throw new Error('有来源未达到开放条件。请改为暂不开放，或先修复对应来源。');
       const command=editor.review!(values),result=await previewCommand(command);
       setReview({command:{...command,previewToken:result.previewToken},capacities:result.impact.poolCapacities});setStep(2);
     }catch(error){
@@ -111,9 +127,20 @@ export function PoolSetupFlow({editor,data,onCreate,onClose,returnTo,inPage}:{
     {problem&&<p className="notice danger" role="alert">{problem}</p>}
     <fieldset className="editor-fields" disabled={busy||denied}>
       {step===0&&<>
-        <div className="form-grid">{field(byKey.get('name'))}{field(byKey.get('serviceIds'))}</div>
+        <div className="form-grid">{field(byKey.get('name'))}{field(byKey.get('serviceIds'))}{modelFields.map(field)}</div>
+        {openFields.length>0&&<section className="editor-block" aria-label="开放使用范围">
+          <h4>开放使用范围 · 创建后立即生效</h4>
+          <p className="secondary">{openModels} / {models.length} 个模型将开放使用。至少开放一个就绪模型，方案才能选择这个模型池。</p>
+          <div className="form-grid">{openFields.map(spec=>{
+            const row=sources.find(item=>entryKey('open',item.entry)===spec.key);
+            return row?.readiness
+              ?field({...spec,options:spec.options?.filter(option=>option.value==='no'),help:`${row.readiness}：暂不能开放，请先修复来源。`})
+              :field(spec);
+          })}</div>
+          {sources.length>0&&!openModels&&<p className="notice warning" role="status">{sources.some(row=>!row.readiness)?'请选择一个就绪来源，将其设为“开放使用”后继续。':'所选来源均未就绪。请根据字段提示修复来源，或改选可开放的模型。'}</p>}
+        </section>}
         {models.length>0&&<section className="editor-block">
-          <h4>{models.length} 个模型 · {services.length} 个来源服务</h4>
+          <h4>{models.length} 个模型 · {new Set(sources.map(row=>row.entry.serviceId)).size} 个来源服务</h4>
           <Table headers={['模型','已纳入来源','具备开放条件']} rows={models.map(model=>[
             model.name,model.sources.length,model.sources.filter(row=>!row.readiness).length,
           ])}/>
@@ -160,14 +187,8 @@ export function PoolSetupFlow({editor,data,onCreate,onClose,returnTo,inPage}:{
           model.name,row.service.name,rankedBy?String(values[entryKey(rankedBy,row.entry)]):row.readiness??'就绪',
           row.open?<Status value="active" label="开放使用"/>:<Status value="pending" label="暂不开放"/>,
         ]))}/>
-         <PoolCapacityPreview impact={review?.capacities}/>
-         {!openModels&&<p className="notice">当前模型均暂不开放。可以先创建，稍后在模型池详情中调整开放范围。</p>}
-        <details className="disclosure"><summary>模型开放状态（按需调整）</summary>
-          <div className="form-grid">{sources.map(row=>{
-            const spec=byKey.get(entryKey('open',row.entry));
-            return field(spec&&row.readiness?{...spec,options:spec.options?.filter(option=>option.value==='no'),help:row.readiness}:spec);
-          })}</div>
-        </details>
+        <PoolCapacityPreview impact={review?.capacities}/>
+        {closedModels.length>0&&<p className="notice">{closedModels.map(model=>`「${model.name}」`).join('、')}保持暂不开放，创建后不会出现在任何方案或项目里。<button type="button" className="link-button" onClick={()=>move(0)}>返回第一步调整开放范围</button></p>}
         {!review&&<p className="secondary" role="status">配置已调整，请更新核对结果。</p>}
       </>}
     </fieldset>

@@ -4,7 +4,7 @@ import {hasPermission} from '@ai-gateway/contracts';
 import {MODEL_KINDS,BUILTIN_PROVIDERS,modelProviders,type ModelKind,type ModelProvider,type ModelService,type PlatformSnapshot,type PublicUpstreamCredential} from '@ai-gateway/contracts';
 import {OFFICIAL_MODEL_PRESETS,officialModelPresetId} from '@ai-gateway/contracts';
 import {modelLinkedToProvider} from './editors';
-import {Panel,Table,Status,date} from './components';
+import {Panel,RowActions,Table,Status,date,type RowAction} from './components';
 import {providerHost} from './provider-mark';
 import {ProviderCardIdentity} from './ProviderCardIdentity';
 import {CapabilityMatrix,type CapabilityState} from './model-surface';
@@ -158,14 +158,14 @@ function ProviderDetails({provider,data:d,edit,setPage,detail}:{provider:ModelPr
       <CapabilityMatrix rows={matrix} label={`${provider.name} 接入能力`}/>
       <p className="secondary">类型来自供应商模板；只有当前有通过连接验证的同类型模型服务时，才记为已确认。矩阵不表示实时健康。</p>
       <h3>服务连接</h3>
-      <Table headers={['服务 / 映射模型','状态','连接验证','托管凭据','操作']} rows={services.map(service=>{
+      <Table headers={['服务 / 映射模型','状态','连接验证','托管凭据','操作']} actions rows={services.map(service=>{
         const credential=(d.upstreamCredentials??[]).find(item=>item.id===service.credentialId);
         return [
           <>{service.name}<small className="cell-help">{service.baseUrl}</small><small className="cell-help">{service.mappings.map(mapping=>d.definitions.find(definition=>definition.id===mapping.definitionId)?.name??mapping.definitionId).join('、')||'未映射模型'}</small></>,
           service.active?<span className="quiet-state">启用</span>:<Status value="disabled"/>,
           <><Status value={service.verification}/><small className="cell-help">{service.verifiedAt?date(service.verifiedAt):'尚未验证'}</small></>,
           service.credentialId?(credential?<>{credential.name}<small className="cell-help">v{credential.currentVersion}{credential.active?'':' · 已停用'}</small></>:'自定义密钥（仅当前服务）'):service.credentialRef?<small className="cell-help">环境变量 {service.credentialRef}</small>:<span className="quiet-state">无需凭据</span>,
-          <div className="inline-actions"><button type="button" disabled={!writable} onClick={()=>edit.service(service)}>编辑服务</button><button type="button" onClick={()=>setPage('models')}>验证与记录</button></div>,
+          <RowActions name={service.name} primary={{label:'编辑服务',onClick:()=>edit.service(service),disabled:!writable,hint:writable?undefined:'只读'}} secondary={{label:'验证与记录',onClick:()=>setPage('models')}}/>,
         ];
       })} empty={<div className="empty-state"><strong>还没有服务连接</strong><p>接入服务时填写地址、选择凭据并映射模型；保存后需要验证连接才能开放。</p><div className="actions"><button type="button" className="ghost" disabled={!writable||!provider.active} onClick={()=>edit.service(undefined,undefined,provider.id)}>接入服务</button></div></div>}/>
       <p className="secondary">验证、协议探测、计价与模型映射在“模型服务”页维护；这里只汇总当前供应商下的连接现状。</p>
@@ -197,17 +197,14 @@ function ProviderModelPresets({provider,data,edit}:{provider:ModelProvider;data:
   return <section aria-label="官方模型预设">
     <h3>官方模型预设</h3>
     <p className="secondary">登记后可编辑，再配置模型服务并验证连接。厂商新模型也可在「模型登记」中手动新增。</p>
-    <Table headers={['模型 / 官方上游标识','参考上下文','登记状态','操作']} rows={presets.map(preset=>{
+    <Table headers={['模型 / 官方上游标识','参考上下文','登记状态','操作']} actions rows={presets.map(preset=>{
       const existing=data.definitions.find(definition=>definition.officialPresetId===officialModelPresetId(preset))
         ??data.definitions.find(definition=>!definition.officialPresetId&&definition.modelId===preset.upstreamModel&&(definition.kind??'chat')===preset.kind);
       return [
         <><strong>{preset.name}</strong><small className="cell-help">{preset.upstreamModel} · {MODEL_KINDS[preset.kind]}</small></>,
         <>{preset.contextTokens.toLocaleString('zh-CN')} Token<small className="cell-help"><a href={preset.docsUrl} target="_blank" rel="noreferrer">官方资料</a></small></>,
         existing?<>{existing.active?'已登记':'已登记 · 停用'}<small className="cell-help">{existing.modelId}</small></>:<span className="quiet-state">未登记</span>,
-        existing?<div className="inline-actions">
-          <button type="button" className="link-button" disabled={!writable} onClick={()=>edit.definition(existing)}>编辑登记</button>
-          <button type="button" className="link-button" disabled={!writable||!existing.active||!provider.active||!provider.kinds.includes(preset.kind)||!modelLinkedToProvider(data,existing,provider.id)} onClick={()=>edit.service(undefined,existing.id,provider.id)}>接入此模型</button>
-        </div>:<button type="button" className="link-button" disabled={!writable} onClick={()=>edit.definition(undefined,preset)}>按预设登记</button>,
+        existing?(()=>{const register:RowAction={label:'编辑登记',onClick:()=>edit.definition(existing),disabled:!writable,hint:writable?undefined:'只读'};const attachBlocked=!writable||!existing.active||!provider.active||!provider.kinds.includes(preset.kind)||!modelLinkedToProvider(data,existing,provider.id);const attach:RowAction={label:'接入此模型',onClick:()=>edit.service(undefined,existing.id,provider.id),disabled:attachBlocked,hint:!existing.active?'已停用':!provider.active?'供应商停用':!modelLinkedToProvider(data,existing,provider.id)?'已单独接入其他供应商':!writable?'只读':undefined};return <RowActions name={`${provider.name} ${existing.name??existing.id}`} primary={register} secondary={attach}/>;})():<RowActions name={`${provider.name} ${preset.name}`} primary={{label:'按预设登记',onClick:()=>edit.definition(undefined,preset),disabled:!writable,hint:writable?undefined:'只读'}}/>,
       ];
     })}/>
   </section>;
@@ -215,12 +212,12 @@ function ProviderModelPresets({provider,data,edit}:{provider:ModelProvider;data:
 
 function CredentialTable({data:d,items,writable,onRotate,detail}:{data:PlatformSnapshot;items:PublicUpstreamCredential[];writable:boolean;onRotate:(item:PublicUpstreamCredential)=>void;detail:Props['detail']}){
   const providers=modelProviders(d.providers);
-  return <Table headers={['凭据 / 供应商','当前版本 / 掩码','允许新调用','关联服务','更新时间','操作']} rows={items.map(item=>[
+  return <Table headers={['凭据 / 供应商','当前版本 / 掩码','允许新调用','关联服务','更新时间','操作']} actions rows={items.map(item=>[
     <>{item.name}<small className="cell-help">{providers.find(provider=>provider.id===item.providerId)?.name??item.providerId}</small></>,
     <>v{item.currentVersion}<small className="cell-help">{item.versions.find(version=>version.version===item.currentVersion)?.masked??'未知'}</small></>,
     item.active?<span className="quiet-state">启用</span>:<Status value="disabled"/>,
     d.services.filter(service=>service.credentialId===item.id).map(service=>service.name).join('、')||'尚未关联',
     date(item.updatedAt),
-    <div className="inline-actions"><button type="button" className="link-button" disabled={!writable} onClick={()=>onRotate(item)}>{writable?'轮换 / 状态':'只读'}</button><button type="button" className="link-button" onClick={()=>showCredentialUsage(detail,item.id)}>版本使用记录</button></div>,
+    <RowActions name={item.name} primary={{label:'轮换 / 状态',onClick:()=>onRotate(item),disabled:!writable,hint:writable?undefined:'只读'}} secondary={{label:'版本使用记录',onClick:()=>showCredentialUsage(detail,item.id)}}/>,
   ])} empty="还没有托管凭据。创建后可被多个服务选用；服务内自定义密钥不在此列出。"/>;
 }

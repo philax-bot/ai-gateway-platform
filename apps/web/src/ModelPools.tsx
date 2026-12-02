@@ -2,7 +2,7 @@ import {Fragment,useEffect,useState,type FormEvent} from 'react';
 import {hasPermission} from '@ai-gateway/contracts';
 import {ROUTING_STRATEGIES,modelProviders,type CapacityMetric,type CapacityRow,type CapacitySnapshot,type ModelPool,type ModelKind,type PlatformSnapshot,type RoutingSimulation} from '@ai-gateway/contracts';
 import {api} from './client';
-import {Field,Panel,Status,Table,date,type FormValues} from './components';
+import {Field,Panel,RowActions,Status,Table,date,type FormValues} from './components';
 import {entryReadiness} from './model-readiness';
 import {CapacityMeter} from './model-surface';
 import {RoutingDecisionView} from './RoutingDecision';
@@ -55,7 +55,7 @@ function PoolList({data:d,edit,setPage,capacity,capacityError,staleId}:{data:Pla
   return <>
     {staleId&&<p className="notice warning">该模型池已不在你的权限范围或已被删除，已返回模型池列表。</p>}
     <Panel title="模型池与开放范围" actions={<button type="button" className="primary" disabled={!writable} onClick={()=>edit.pool()}>创建模型池</button>}>
-      <p className="secondary">一个池可纳入多个模型服务，同一服务也可供多个池使用。新增来源默认暂不开放。</p>
+      <p className="secondary">同一服务可供多个模型池使用。新纳入的就绪来源默认开放，在保存前可调整开放范围。</p>
       <div className="metric-grid">
         <article className="metric"><span>模型池</span><strong>{d.pools.length}</strong><small>默认池 {[d.settings.personalDefaultPoolId,d.settings.projectDefaultPoolId].filter(Boolean).length} 个</small></article>
         <article className="metric"><span>已开放模型</span><strong>{new Set(d.pools.flatMap(pool=>[...openModels(pool)])).size}</strong><small>按逻辑模型去重</small></article>
@@ -63,18 +63,18 @@ function PoolList({data:d,edit,setPage,capacity,capacityError,staleId}:{data:Pla
         <article className={`metric ${pendingEntries||capacityError?'is-alert':''}`}><span>待处理</span><strong>{pendingEntries}</strong><small>{pendingEntries?'已开放但来源未就绪':capacityError?'容量读数不可用':'当前没有阻塞来源'}</small></article>
       </div>
       {capacityError&&<p className="notice warning" role="status">{capacityError} 容量列显示未知，不使用旧读数。</p>}
-      <Table headers={['模型池','策略 / 隔离','来源构成','开放模型','容量水位','默认','操作']} rows={d.pools.map(pool=>{
+      <Table headers={['模型池','策略 / 隔离','来源构成','开放模型','容量水位','默认','操作']} actions rows={d.pools.map(pool=>{
         const open=openModels(pool),ready=readyModels(pool),row=poolCapacity(pool.id),peak=row?peakOf(row):-1;
         return [
-          <>{pool.name}<small className="cell-help">{pool.entries.length?`${pool.entries.filter(entry=>entry.open).length} 条来源开放`:'尚未纳入模型服务'}</small></>,
+          <>{pool.name}<small className="cell-help">{pool.entries.length?(openModels(pool).size?`${pool.entries.filter(entry=>entry.open).length} 条来源开放`:'没有开放模型'):'尚未纳入模型服务'}</small></>,
           <>{ROUTING_STRATEGIES[pool.routing?.strategy??'stable']}<small className="cell-help">{pool.routing?.failureThreshold?`连续 ${pool.routing.failureThreshold} 次故障隔离 ${pool.routing.cooldownSeconds} 秒`:'故障隔离关闭'}</small></>,
           sourceStacks(pool),
-          <>{open.size} / {new Set(pool.entries.map(entry=>entry.definitionId)).size} 个<small className="cell-help">{ready.size} 个配置就绪</small></>,
+          <>{open.size} / {new Set(pool.entries.map(entry=>entry.definitionId)).size} 个{open.size===0?<small className="cell-help">全部暂不开放，开通方案无法选用该池</small>:<small className="cell-help">{ready.size} 个配置就绪</small>}</>,
           <>{capacityText(row,unknown)}<small className="cell-help">{loading?'正在读取容量…':unknown?'采集失败或读数已过期':row?`采集于 ${date(capacity!.collectedAt)}`:'尚未产生容量读数'}</small>{peak>=80&&!unknown&&<Status value={peak>=100?'failed':'pending'} label={peak>=100?'已满载':'接近上限'}/>}</>,
           <>{[d.settings.personalDefaultPoolId===pool.id?'个人':'',d.settings.projectDefaultPoolId===pool.id?'项目':''].filter(Boolean).join(' · ')||<span className="quiet-state">—</span>}</>,
-          <button type="button" className="link-button" onClick={()=>setPage('pools',pool.id)}>详情 ›</button>,
+          <RowActions name={pool.name} primary={{label:'详情',variant:'link',onClick:()=>setPage('pools',pool.id)}}/>,
         ];
-      })} empty={<div className="empty-state"><strong>还没有模型池</strong><p>创建模型池并选择已接入的模型服务，再开放模型。同一服务可供多个池使用。</p><div className="actions"><button type="button" className="ghost" disabled={!writable} onClick={()=>edit.pool()}>创建模型池</button></div></div>}/>
+      })} empty={<div className="empty-state"><strong>还没有模型池</strong><p>创建模型池并选择已接入的模型服务，在保存前核对开放范围。同一服务可供多个池使用。</p><div className="actions"><button type="button" className="ghost" disabled={!writable} onClick={()=>edit.pool()}>创建模型池</button></div></div>}/>
       <p className="secondary">可用数按模型去重，只表示配置就绪，不代表当前用户已获授权、拥有额度或上游实时健康。开放范围变更需预览关联影响，资金不会随模型变化转移。</p>
       <div className="actions"><button type="button" className="ghost" onClick={()=>setPage('models')}>管理模型服务</button><button type="button" className="ghost" onClick={()=>setPage('catalog')}>查看模型登记</button><button type="button" className="ghost" onClick={()=>setPage('capacity')}>容量与保护</button></div>
     </Panel>
@@ -126,7 +126,7 @@ function PoolDetails({pool,data:d,edit,setPage,capacity,capacityError}:{pool:Mod
       </dl>
       <p className="secondary">同一模型的多个已开放来源共同承接请求，最终来源由准入在事务内锁定。权重与优先级决定候选顺序，容量与健康决定能否真正选中。</p>
       <h3>来源与候选</h3>
-      <Table headers={['服务 / 模型','开放','顺序（权重 / 优先级）','服务状态','容量','操作']} rows={pool.entries.map(entry=>{
+      <Table headers={['服务 / 模型','开放','顺序（权重 / 优先级）','服务状态','容量','操作']} actions rows={pool.entries.map(entry=>{
         const service=d.services.find(item=>item.id===entry.serviceId),readiness=entryReadiness(d,entry),serviceCapacity=row('service',entry.serviceId);
         return [
           <>{name(entry.definitionId)}<small className="cell-help">{serviceName(entry.serviceId)}</small></>,
@@ -134,7 +134,7 @@ function PoolDetails({pool,data:d,edit,setPage,capacity,capacityError}:{pool:Mod
           `${entry.weight??1} / ${entry.priority??0}`,
           service?<>{service.active?<span className="quiet-state">启用</span>:<Status value="disabled"/>}<small className="cell-help">{service.verification==='passed'?'连接验证通过':service.verificationMessage||'尚未验证'}</small></>:<span className="quiet-state">服务不存在</span>,
           <span className="quiet-state">{capacityText(serviceCapacity,unknown)}</span>,
-          <div className="inline-actions"><button type="button" disabled={!writable} onClick={()=>edit.pool(pool)}>调整</button><button type="button" onClick={()=>setPage('models')}>验证与记录</button></div>,
+          <RowActions name={name(entry.definitionId)} primary={{label:'调整',onClick:()=>edit.pool(pool),disabled:!writable,hint:writable?undefined:'只读'}} secondary={{label:'验证与记录',onClick:()=>setPage('models')}}/>,
         ];
       })} empty="尚未加入模型服务。调整模型池以选择来源服务。"/>
       <h3>容量与保护上限</h3>

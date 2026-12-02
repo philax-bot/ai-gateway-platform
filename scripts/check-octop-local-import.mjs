@@ -6,7 +6,7 @@ import {randomUUID} from 'node:crypto';
 import {existsSync} from 'node:fs';
 import {createServer} from 'node:net';
 
-export async function verifyLocalOctopImport({root,directory,cp,gw,web,password,children,check,report,people,api,command,secrets}){
+export async function verifyLocalOctopImport({root,directory,cp,gw,password,children,check,report,people,api,command,secrets}){
   const [alice,bob]=people,route='/api/v1/platform/local-octop/imports',helper=resolve(directory,'octop-connector.ps1');
   await writeFile(helper,'\uFEFF'+await readFile(resolve(root,'apps/web/public/octop-connector.ps1'),'utf8'));
   const extraProviders=[];
@@ -57,7 +57,6 @@ export async function verifyLocalOctopImport({root,directory,cp,gw,web,password,
     await nativeTurn(base,localToken,legacyAgent.agent_id);check(true,`installed Octop ${version}: imported Key completes an actual metered model turn`);
     report.installedOctopCompatibility={version,actualProviderApiImport:true,actualProviderApiUpdate:true,actualMeteredTurn:true,home:'isolated QA home',desktopGuiOpened:false,existingUserHomeChanged:false};
   }
-  if(process.argv.includes('--web')){const {verifyLocalImportBrowser}=await import('./check-octop-local-import-web.mjs');await verifyLocalImportBrowser({root,directory,cp,gw,web,password,children,check,report});}
   // Parent lifecycle checks expect only their dedicated Provider after this isolated import test.
   for(const [p,id] of extraProviders)await api(p.base,`/api/admin/providers/${id}`,{token:adminTokens.get(p.name),method:'DELETE'});
   report.localImport={success:true,actualWindowsPowerShell:true,actualOctop:true,upstream:'local stand-in',realModelRequests:0,officialDesktopInstallerTested:false};

@@ -13,6 +13,15 @@ export async function checkProviderOnboarding({cp,gateway,model,web,seeded,cdp,e
     const root=scope==='dialog'?dialog:rowText?`[...(${page}).querySelectorAll('.provider-card.is-directory,tbody tr')].find(row=>row.textContent.includes(${q(rowText)}))`:page;
     await evaluate(`(()=>{const root=${root};const el=[...root.querySelectorAll('button,a,summary')].find(el=>el.getClientRects().length&&el.textContent.trim()===${q(label)});if(!el||el.disabled)throw Error('Missing or disabled action: '+${q(label)});el.scrollIntoView({block:'center',behavior:'instant'});el.focus();el.click();})()`);
   }
+  /* 模型服务行操作按契约 3.20 落在 chip / 次级链接 / ⋯ 菜单里。 */
+  async function rowAction(label,rowText){
+    const row=`[...(${page}).querySelectorAll('tbody tr')].find(row=>row.textContent.includes(${q(rowText)}))`;
+    const inline=await evaluate(`(()=>{const row=${row};if(!row)throw Error('Missing row: '+${q(rowText)});const el=[...row.querySelectorAll('.row-action-chip,.row-action-link')].find(el=>el.getClientRects().length&&el.textContent.trim()===${q(label)});if(!el)return false;el.scrollIntoView({block:'center',behavior:'instant'});el.click();return true;})()`);
+    if(inline)return;
+    await evaluate(`(()=>{const row=${row};const more=[...row.querySelectorAll('button')].find(el=>el.getAttribute('aria-haspopup')==='menu');if(!more)throw Error('Missing row menu: '+${q(rowText)});more.click();})()`);
+    await waitFor(`!!document.querySelector('.row-action-menu')`);
+    await evaluate(`(()=>{const el=[...document.querySelectorAll('.row-action-menu button')].find(el=>el.textContent.trim().startsWith(${q(label)}));if(!el||el.disabled)throw Error('Missing row action: '+${q(label)});el.click();})()`);
+  }
   async function clickModelAction(group,label){
     await evaluate(`(()=>{const button=[...${group}.querySelectorAll('button')].find(item=>item.textContent.trim()===${q(label)});if(!button||button.disabled)throw Error('Missing or disabled model action: '+${q(label)});button.scrollIntoView({block:'center',behavior:'instant'});button.focus();button.click();})()`);
   }
@@ -178,7 +187,8 @@ export async function checkProviderOnboarding({cp,gateway,model,web,seeded,cdp,e
   await waitFor(`${dialog}.querySelector('[aria-current="step"]')?.textContent.includes('核对保存')`);
   check(await evaluate(`${dialog}.innerText.includes('0.75 / 4.5 / 0.075 USD')&&${dialog}.innerText.includes('5.4 / 32.4 / 0.54 CNY')`),'signed review shows original USD and normalized CNY');
   await screenshot('service-pricing-review-1440.png');
-  await click('保存模型服务','dialog');await closed();
+  await click('保存模型服务','dialog');await title('验证模型服务连接');
+  await click('退出接入','dialog');await closed();
   const mixed=(await state()).services.find(s=>s.name==='浏览器混合币种服务').mappings.find(mapping=>mapping.definitionId===registered.id);
   check(mixed.inputPrice===5.4&&mixed.costPrice.inputPrice===0&&mixed.originalPricing.baseline.amounts.inputPrice===0.75&&mixed.originalPricing.baseline.yuanPerDollar===7.2&&!mixed.originalPricing.cost,'PostgreSQL keeps original USD with its rate beside CNY settlement prices');
   if(await evaluate(`!!${presetSection}`))await click('← 返回供应商');
@@ -242,33 +252,41 @@ export async function checkProviderOnboarding({cp,gateway,model,web,seeded,cdp,e
   for(const [kind,price] of [['输入','1'],['输出','2'],['缓存输入','0']])await field(`${kind}成本价（元 / 百万 Token）`,price);
   await screenshot('service-editor-1440.png');
   await save('保存模型服务');
-  // A saved top-level service must finish the editor; verification is a separate action.
-  await closed();
-  check(true,'saving a service closes the editor and all confirmation dialogs');
-  await waitFor(`[...document.querySelectorAll('.page .notice[role="status"]')].some(el=>{const r=el.getBoundingClientRect();return el.textContent.includes('保存成功')&&r.top>=0&&r.bottom<=innerHeight;})`);
-  check(true,'successful save brings the nonblocking result and verification next step into the viewport');
-  let snapshot=await state(),service=snapshot.services.find(s=>s.name==='浏览器完整接入服务');
-  check(service.credentialId===credential.id&&service.credentialRef===null&&service.verification!=='passed','only the selected authentication method persists; saving does not silently validate or generate');
+  await title('验证模型服务连接');
+  const snapshot=await state(),service=snapshot.services.find(s=>s.name==='浏览器完整接入服务');
+  check(service.credentialId===credential.id&&service.credentialRef===null&&service.verification==='unverified','saving stays in onboarding with only the selected credential and a pending connection');
   check(!JSON.stringify(snapshot).includes(secret),'workspace snapshots never reveal the managed credential secret');
-  await screenshot('service-saved-1440.png');
-  await evaluate(`[...document.querySelectorAll('.notice button')].find(el=>el.textContent==='前往验证连接').click()`);await waitFor(`document.querySelector('h1')?.textContent==='模型服务'`);
+  const pendingPool={type:'save.pool',payload:{name:'待验证来源不能入池',entries:[{serviceId:service.id,definitionId:service.mappings[0].definitionId,open:false}]},idempotencyKey:randomUUID()};
+  check(await evaluate(`fetch(${q(cp+'/api/v1/platform/preview')},{method:'POST',credentials:'include',headers:{'content-type':'application/json'},body:${q(JSON.stringify(pendingPool))}}).then(r=>r.status)`)===409,'the API rejects a pending source even when it would be closed');
+  for(const width of [1440,390]){
+    await setViewport(width,width===390?844:1000);
+    check(await evaluate(`document.documentElement.scrollWidth<=document.documentElement.clientWidth&&${dialog}.scrollWidth<=${dialog}.clientWidth`),`required verification fits at ${width}`);
+    await screenshot(`service-required-verification-${width}.png`);
+  }
+  await setViewport(1440,1000);
+  await waitFor(`document.activeElement?.textContent==='验证模型服务连接'`);
+  await pressKey('Tab');await pressKey('Tab');await pressKey('Tab');
+  check(await evaluate(`document.activeElement?.textContent==='验证连接'`),'keyboard reaches the required verification action from the step heading');
+  await pressKey('Enter');await closed();
+  check((await state()).services.find(s=>s.id===service.id).verification==='passed','top-level onboarding completes after successful verification');
+  await nav('模型服务');
   // An authentication failure must preserve the service and allow correction.
-  await click('编辑服务与价格','page',service.name);await title('编辑模型服务');
-  await field('身份验证方式','none');await save('保存模型服务');await closed();
-  await click('验证连接','page',service.name);
-  await waitFor(`(${page}).innerText.includes('模型连接尚未确认可用')`,25000);
-  check((await state()).services.find(s=>s.id===service.id).verification==='failed','failed connection verification retains a saved editable service');
-  await click('修改本次服务配置');await title('编辑模型服务');
+  await rowAction('编辑服务与价格',service.name);await title('编辑模型服务');
+  await field('身份验证方式','none');await save('保存模型服务');await title('验证模型服务连接');
+  await click('验证连接','dialog');await waitFor(`!!${dialog}?.querySelector('[role="alert"]')`,25000);
+  check((await state()).services.find(s=>s.id===service.id).verification==='failed','a failed verification retains the same service and keeps the current task open');
+  await click('修改服务配置','dialog');await title('编辑模型服务');
   await field('身份验证方式','managed');await field('托管上游凭据',credential.id);
-  await save('保存模型服务');await closed();await click('验证连接','page',service.name);
+  await save('保存模型服务');await title('验证模型服务连接');await click('验证连接','dialog');await closed();
   await waitFor(`fetch(${q(cp+'/api/v1/platform/state')},{credentials:'include'}).then(r=>r.json()).then(s=>s.services.find(v=>v.id===${q(service.id)}).verification==='passed')`,25000);
   check(authorized.length>=3,'connection verification authenticates to the local upstream with the managed credential');
-  await waitFor(`[...(${page}).querySelectorAll('tbody tr')].some(row=>row.textContent.includes(${q(service.name)})&&[...row.querySelectorAll('button')].some(button=>button.textContent==='验证记录'&&!button.disabled))`);
-  await click('验证记录','page',service.name);await title('连接验证记录');
+  await waitFor(`[...(${page}).querySelectorAll('tbody tr')].some(row=>row.textContent.includes(${q(service.name)})&&[...row.querySelectorAll('button')].some(button=>button.getAttribute('aria-haspopup')==='menu'))`);
+  await rowAction('验证记录',service.name);await title('连接验证记录');
   check(await evaluate(`(${dialog}).querySelectorAll('tbody tr').length>=2`),'verification history contains both failed and successful runs');
   await pressKey('Escape');await closed();
   await nav('模型池');await click('创建模型池');await title('创建模型池');
   await field('模型池名称','浏览器闭环模型池');await multi('纳入的模型服务',service.name);
+  check(await value(`${service.name} · 浏览器闭环模型`)==='yes','the newly verified source defaults to open in the model pool');
   await click('下一步：选择路由策略','dialog');
   const radios=`${dialog}.querySelectorAll('[role="radiogroup"] input[type="radio"]')`;
   check(await evaluate(`${radios}.length===6&&${dialog}.querySelector('button.primary').disabled`),'the dedicated strategy step presents six cards and requires an explicit choice');
@@ -288,10 +306,8 @@ export async function checkProviderOnboarding({cp,gateway,model,web,seeded,cdp,e
   check(await value(`${service.name} · 分流权重`)==='3'&&await evaluate(`${radios}[1].checked`),'returning to the strategy step preserves the choice and its weight');
   await click('下一步：核对并创建','dialog');
   await waitFor(`${dialog}.querySelector('[aria-current="step"]')?.textContent.includes('核对并创建')`);
-  check(await evaluate(`${dialog}.innerText.includes('当前模型均暂不开放')&&!document.querySelector('dialog[open]')`),'review keeps new sources closed by default and stays on the page');
+  check(await evaluate(`${dialog}.innerText.includes('1 / 1')&&!document.querySelector('dialog[open]')`),'review keeps the opened source and stays on the page');
   await screenshot('pool-creation-review-1440.png');
-  await evaluate(`(()=>{const s=[...(${dialog}).querySelectorAll('summary')].find(s=>s.textContent.includes('模型开放状态'));if(!s.parentElement.open)s.click();})()`);
-  await field(`${service.name} · 浏览器闭环模型`,'yes');await click('更新核对','dialog');
   await waitFor(`${dialog}.querySelector('button.primary')?.textContent==='创建模型池'`);
   await click('创建模型池','dialog');await closed();
   const pool=(await state()).pools.find(p=>p.name==='浏览器闭环模型池');
@@ -312,9 +328,13 @@ export async function checkProviderOnboarding({cp,gateway,model,web,seeded,cdp,e
   await field('服务名称','嵌套补充服务');await field('供应商',provider.id);await field('服务地址',model);await field('身份验证方式','none');
   await click('选择模型','dialog');await multi('提供的模型','浏览器闭环模型');await configure();await field('上游标识','test-model');
   for(const kind of ['输入','输出','缓存输入'])await field(`${kind}成本价（元 / 百万 Token）`,'0');
-  await save('保存模型服务');await title('模型服务已保存，下一步验证连接');
-  await click('验证连接并返回上一步','dialog');await title('创建模型池');
+  await save('保存模型服务');await title('验证模型服务连接');
+  await click('验证连接','dialog');await title('创建模型池');
   check(await value('模型池名称')==='应保留的父表单草稿'&&await evaluate(`(${dialog}).querySelector('.multi-select-trigger').innerText.includes('嵌套补充服务')`),'nested service verification restores and fills the parent pool without losing its draft');
+  await evaluate(`${dialog}.querySelector('[data-editor-field="serviceIds"] .multi-select-trigger').click()`);
+  await waitFor(`!!${dialog}.querySelector('[data-editor-field="serviceIds"] [role="listbox"]')`);
+  check(await evaluate(`![...${dialog}.querySelectorAll('[data-editor-field="serviceIds"] [role="option"]')].some(option=>option.textContent.includes('浏览器混合币种服务'))`),'the abandoned pending service is absent from the parent selection');
+  await pressKey('Escape');
   await click('取消','dialog');await closed();
   for(const mode of ['beacon','azure','sidebar','next','classic']){
     await cdp.send('Page.navigate',{url:web+'/?ui='+mode});await waitFor(`!!document.querySelector('h1')`);
@@ -331,7 +351,7 @@ export async function checkProviderOnboarding({cp,gateway,model,web,seeded,cdp,e
       await click('详情 ›','page',provider.name);await waitFor(`(${page}).innerText.includes('接入类型与确认状态')`);
       check(await evaluate('document.documentElement.scrollWidth<=document.documentElement.clientWidth'),`${mode} ${width}: supplier detail has no horizontal overflow`);
       if(mode==='beacon')await screenshot(`provider-detail-${width}.png`);
-      await click('编辑服务','page',service.name);await title('编辑模型服务');
+      await rowAction('编辑服务',service.name);await title('编辑模型服务');
       check(await value('托管上游凭据')===credential.id,`${mode} ${width}: existing service restores its authentication selection`);
       check(await evaluate('document.documentElement.scrollWidth<=document.documentElement.clientWidth'),`${mode} ${width}: service editor has no horizontal overflow`);
       if(mode==='beacon')await screenshot(`service-editor-${width}.png`);
@@ -346,9 +366,9 @@ export async function checkProviderOnboarding({cp,gateway,model,web,seeded,cdp,e
   await nav('模型服务');
   await evaluate(`[...document.querySelectorAll('.heading button')].find(button=>button.textContent==='刷新数据').click()`);
   await waitFor(`(${page}).innerText.includes(${q(legacyName)})`);
-  await click('编辑服务与价格','page',legacyName);await title('编辑模型服务');
+  await rowAction('编辑服务与价格',legacyName);await title('编辑模型服务');
   check(await value('身份验证方式')==='keep'&&await value('服务端环境变量名称')===null,'legacy services can retain the original reference without a variable name editor');
-  await field('服务名称',legacyName+'更新');await save('保存模型服务');await closed();
+  await field('服务名称',legacyName+'更新');await save('保存模型服务');await title('验证模型服务连接');await click('退出接入','dialog');await closed();
   check((await state()).services.find(item=>item.name===legacyName+'更新')?.credentialRef==='UPSTREAM_BROWSER_LEGACY','saving an unrelated change preserves the legacy credential reference');
   const logout=()=>evaluate(`(document.querySelector('button[aria-label="退出登录"]')??[...document.querySelectorAll('button')].find(el=>el.textContent==='退出登录')).click()`);
   const auditor={directoryId:'web-provider-auditor',name:'供应商只读验收',password:'Provider-audit-local-2026!',organizationId:'department-engineering',roles:['auditor']};
@@ -379,12 +399,12 @@ export async function checkProviderOnboarding({cp,gateway,model,web,seeded,cdp,e
   await waitFor(`document.querySelector('h1')?.textContent==='密钥与接入'`);
   await click('签发密钥');await title('签发用途密钥');await field('密钥名称','闭环工具接入密钥');
   await save();await title('请保存完整密钥');
-  const issued=await evaluate(`document.getElementById('issued-api-key').value`);
-  check(await evaluate(`document.getElementById('issued-api-key').type==='password'`),'new API key is only shown once and stays masked by default');
+  const issued=await evaluate(`document.getElementById('issued-api-key').textContent`);
+  check(!!issued&&await evaluate(`document.getElementById('issued-api-key').tagName==='PRE'&&!document.querySelector('dialog[open]').innerText.includes('Octop')`),'the new key is directly visible in the issuance receipt without an Octop entry');
   await click('我已保存，查看接入指引','dialog');await title('编程工具接入');await pressKey('Escape');await closed();
   const keyResponse=await fetch(gateway+'/v1/chat/completions',{method:'POST',headers:{'content-type':'application/json',authorization:'Bearer '+issued},body:JSON.stringify({model:'ui-onboarding-model',messages:[{role:'user',content:'UI issued key local fixture'}],max_tokens:8})});
   check(keyResponse.status===200,'API key issued in the UI performs an actual authorized gateway call');await keyResponse.text();
-  await click('停用','page','闭环工具接入密钥');await title('调整密钥状态');await field('处理原因','浏览器闭环验证停用');await save();await closed();
+  await rowAction('停用','闭环工具接入密钥');await title('调整密钥状态');await field('处理原因','浏览器闭环验证停用');await save();await closed();
   const disabledResponse=await fetch(gateway+'/v1/chat/completions',{method:'POST',headers:{'content-type':'application/json',authorization:'Bearer '+issued},body:JSON.stringify({model:'ui-onboarding-model',messages:[{role:'user',content:'disabled key must be rejected'}],max_tokens:8})});
   check(disabledResponse.status===401||disabledResponse.status===403,'disabling the same key in the UI immediately blocks new calls');await disabledResponse.text();
   check(cdp.runtimeErrors.length===0,`complete onboarding workflow has no uncaught browser exceptions: ${cdp.runtimeErrors.join(' | ')}`);

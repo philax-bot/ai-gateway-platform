@@ -42,15 +42,20 @@ describe('persistent business domain and ledger invariants',()=>{
   });
 
   it('requires verified sources and invalidates verification when mappings change',async()=>{
-    await expect(command('save.pool',{name:'错误池',entries:[{definitionId:'definition-test-model',serviceId:'service-local-test',open:true}]})).rejects.toThrow('verified');
+    const entry={definitionId:'definition-test-model',serviceId:'service-local-test',open:false};
+    await expect(command('save.pool',{name:'错误池',entries:[entry]})).rejects.toThrow('须通过连接验证');
     await openTestPool();
     const service=(await repository.read()).services[0];
     const saved=await command('save.service',{...service,baseUrl:'http://127.0.0.1:4011'});
     expect(saved.verification).toBe('unverified');
+    await expect(platform.verifyService(operator,service.id,{expectedConfigVersion:service.configVersion})).rejects.toThrow('服务配置已变更');
+    await expect(command('save.pool',{name:'另一模型池',entries:[entry]})).rejects.toThrow('须通过连接验证');
+    expect((await command('save.pool',{id:'pool-local-test',name:'原模型池',entries:[entry]})).entries).toEqual([entry]);
   });
 
   it('lets one source serve several pools while still rejecting duplicate pairs inside one pool',async()=>{
     // A source record is not an exclusive claim: the same (service, model) may back several pools.
+    await openTestPool();
     const entry={definitionId:'definition-test-model',serviceId:'service-local-test',open:false};
     const created=await command('save.pool',{name:'新池',entries:[entry]});
     expect(created.entries).toEqual([entry]);
@@ -62,6 +67,7 @@ describe('persistent business domain and ledger invariants',()=>{
   });
 
   it('allows multiple services for a model, rejects duplicate pairs and previews every source',async()=>{
+    await openTestPool();
     await repository.transact(async tx=>{
       tx.state.services.push({...structuredClone(tx.state.services[0]),id:'service-second',name:'第二服务'});
     });

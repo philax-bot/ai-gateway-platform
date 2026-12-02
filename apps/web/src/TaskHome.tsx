@@ -6,7 +6,7 @@ import type { PlatformSnapshot } from '@ai-gateway/contracts';
 import { date, money, Panel, Status } from './components';
 import type { PageProps } from './WorkspacePages';
 import { responsible } from './ApprovalCenter';
-import { availablePlanModels as availableModels,entryReadiness,planReadiness } from './model-readiness';
+import { availablePlanModels as availableModels,entryReadiness,planReadiness,planReadinessDetail,planRepairResource } from './model-readiness';
 
 function eligible(d:PlatformSnapshot,member:PlatformSnapshot['members'][number]){
   if(!member.active||(member.validUntil&&Date.parse(member.validUntil)<=Date.now()))return false;
@@ -44,8 +44,10 @@ export function EnableColleague({data:d,run,setPage,edit}:Pick<PageProps,'data'|
   const [restored,setRestored]=useState(false);
   const [createdPlanId,setCreatedPlanId]=useState('');
   const draftKey='signal-atlas.onboarding-draft';
-  const people=d.members.filter(m=>eligible(d,m)),plans=[...d.plans].sort((a,b)=>Number(!!planReadiness(d,a))-Number(!!planReadiness(d,b))),plan=plans.find(p=>p.id===planId),blockedReason=plan?planReadiness(d,plan):null;
+  const people=d.members.filter(m=>eligible(d,m)),plans=[...d.plans].sort((a,b)=>Number(!!planReadiness(d,a))-Number(!!planReadiness(d,b))),plan=plans.find(p=>p.id===planId);
   const canManage=hasPermission(d.actor,'administration.manage');
+  const planDetail=plan?planReadinessDetail(d,plan):null,blockedReason=planDetail?.blocked?planDetail.summary:null;
+  const repair=planRepairResource(d,planDetail?.fix??null);
   const invalidSelected=selected.some(id=>!people.some(m=>m.id===id));
   useEffect(()=>{
     try{
@@ -84,9 +86,9 @@ export function EnableColleague({data:d,run,setPage,edit}:Pick<PageProps,'data'|
     {step===0?<><h3>这次为谁开通？</h3><p className="secondary">可选择一人或多人。已停用、到期或组织无效的人员会标明原因，不能选入名单。</p><PersonPicker label="选择开通人员" value={selected} multiple required source={{scope:'onboarding'}} onChange={ids=>setSelected(ids)}/>{invalidSelected&&<p className="notice warning" role="alert">名单中有人员已失效或不可见，请重新打开选择器核对并移除。</p>}<div className="actions"><button className="primary" disabled={!selected.length||invalidSelected} onClick={()=>setStep(1)}>下一步：选择方案（{selected.length} 人）</button><button className="ghost" onClick={()=>setPage('members')}>前往组织与成员</button></div></>:<><h3>给 {selected.length} 人开放什么能力？</h3><p className="secondary">已选：{selected.map(id=>memberIdentity(d,id)).join('；')}</p><div className="actions"><button type="button" className="ghost" disabled={busy||!canManage} title={!canManage?'需要开通管理权限':undefined} onClick={createPlan}>新建方案</button><button type="button" className="link-button" disabled={busy} onClick={()=>setPage('plans')}>管理开通方案</button></div>
       <p className="secondary">选择包含所需模型池和额度的方案；新建方案后会返回这里，保留已选人员。</p>
       {createdPlanId&&<div className="notice" role="status">{!d.plans.some(p=>p.id===createdPlanId)?'方案已保存，列表暂未更新，请点击页面上方“刷新数据”重试。':`方案「${d.plans.find(p=>p.id===createdPlanId)!.name}」已保存，尚未为人员发放额度。`}</div>}
-      <fieldset className="choice-list"><legend>选择开通方案</legend>{plans.map(p=>{const reason=planReadiness(d,p),models=availableModels(d,p);return <label key={p.id} className={`plan-choice ${planId===p.id?'selected':''}`}><input type="radio" name="onboarding-plan" checked={planId===p.id} disabled={busy||!!reason} onChange={()=>{setPlanId(p.id);setCreatedPlanId('');}}/><span><strong>{p.name}</strong><small>模型池：{d.pools.find(pool=>pool.id===p.range.poolId)?.name??'已不存在'} · {p.range.mode==='follow'?'跟随模型池':'仅指定模型'}</small><small>可用模型：{models.join('、')||'暂无可用模型'}</small><small>{p.cadence==='monthly'?'每月':'一次性'}每人 {money(p.amount)} · {p.cadence==='monthly'?'当月额度月底到期':`额度 ${p.quotaDays} 天`} · 权益最长 {p.entitlementDays} 天</small>{reason&&<small><Status value={p.active?'pending':'disabled'} label={p.active?'暂不可用':'已停用'}/> {reason}</small>}</span></label>;})}</fieldset>
+      <fieldset className="choice-list"><legend>选择开通方案</legend>{plans.map(p=>{const detail=planReadinessDetail(d,p),reason=detail.blocked?detail.summary:null,models=availableModels(d,p);return <label key={p.id} className={`plan-choice ${planId===p.id?'selected':''}`}><input type="radio" name="onboarding-plan" checked={planId===p.id} disabled={busy||!!reason} onChange={()=>{setPlanId(p.id);setCreatedPlanId('');}}/><span><strong>{p.name}</strong><small>模型池：{d.pools.find(pool=>pool.id===p.range.poolId)?.name??'已不存在'} · {p.range.mode==='follow'?'跟随模型池':'仅指定模型'}</small><small>可用模型：{models.join('、')||'暂无可用模型'}</small><small>{p.cadence==='monthly'?'每月':'一次性'}每人 {money(p.amount)} · {p.cadence==='monthly'?'当月额度月底到期':`额度 ${p.quotaDays} 天`} · 权益最长 {p.entitlementDays} 天</small>{reason&&<small><Status value={p.active?'pending':'disabled'} label={p.active?'暂不可用':'已停用'}/> {reason}</small>}{reason&&detail.nodes.slice(0,2).map(node=><small key={`${node.serviceId}:${node.modelId}`}>· {node.model} · {node.service} · {node.reason}</small>)}</span></label>;})}</fieldset>
       {!plans.length&&<div className="notice warning">还没有开通方案。点击“新建方案”，选择模型池并设置每人额度。</div>}
-      {blockedReason&&<div className="notice warning" role="alert">当前方案暂不可开通：{blockedReason}。<button className="link-button" onClick={()=>edit.plan(plan)}>修改方案</button><button className="link-button" onClick={()=>setPage('pools')}>检查模型池</button></div>}
+      {blockedReason&&plan&&<div className="notice warning" role="alert">当前方案暂不可开通：{blockedReason}{repair&&<button className="link-button" onClick={()=>edit.repairResource(repair)}>{repair.label}</button>}{canManage&&<button className="link-button" onClick={()=>edit.plan(plan)}>编辑方案</button>}<button className="link-button" onClick={()=>setPage('plans')}>查看全部方案</button></div>}
       {plan&&<p className="secondary">确认页会列出每人的发放金额、到期日和跳过原因；已有该方案有效权益的人员不会重复开通。</p>}{error&&<p className="notice danger" role="alert">{error}</p>}<div className="actions"><button className="primary" disabled={busy||!plan||!!blockedReason||!selected.length||invalidSelected} onClick={()=>void open()}>{busy?'处理中…':'预览名单与金额'}</button><button className="ghost" disabled={busy} onClick={()=>setStep(0)}>返回选人</button></div></>}
   </Panel>;
 }

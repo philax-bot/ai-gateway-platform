@@ -18,7 +18,7 @@ import { DemoStore } from '../store/demo.store';
 import { WorkspaceRepository } from './workspace.repository';
 import { activeMember, availableModels, hash, limits, now, operator, pick, range } from './validation';
 import { businessDenial, canApprove, futureGrantStatus,manager, memberModels, newId, owner, publicMember, publicKey, syncResources, valid } from './domain';
-import { assertServiceCapacityChange,memberCandidate,memberImportRows,prepareSharedCapacity,resourceAction,ruleCandidate,serviceSharedCapacityId } from './resource-actions';
+import { assertNewPoolSourceVerified,assertPlanRangeReady,assertPoolPreservesPlanReadiness,assertServiceCapacityChange,memberCandidate,memberImportRows,prepareSharedCapacity,resourceAction,ruleCandidate,serviceSharedCapacityId } from './resource-actions';
 import { prepareApprovalRepair,prepareDistribution,prepareSettings,workflowAction } from './workflow-actions';
 import { automaticMatches } from './automatic-onboarding';
 import { prepareOrganizationChange } from './organization-changes';
@@ -218,6 +218,7 @@ export class PlatformService {
     this.checkCommand(c);const s=await this.repository.read();const actor=activeMember(s,actorId),p=c.payload;
     authorizeCommand(s,actor,c);
     let impact:Record<string,unknown>={title:c.type,objectId:p.id??p.projectId??p.applicationId??null,amount:p.amount??null,expiresAt:p.expiresAt??null,proposed:safeResult(p),preserves:['历史调用和审计','现有批次金额和到期时间']};
+    if(c.type==='save.plan'&&p.active!==false)assertPlanRangeReady(s,range(s,p.range));
     if(c.type==='save.definition'&&p.billingMultiplier!==undefined){const before=s.definitions.find(d=>d.id===p.id);impact.billingChange={name:p.name,before:before?.billingMultiplier??1,after:p.billingMultiplier};}
     if((c.type==='save.service'||c.type==='pricing.update')&&Array.isArray(p.mappings)){
       const existing=s.services.find(service=>service.id===(c.type==='pricing.update'?p.serviceId:p.id));
@@ -363,6 +364,10 @@ export class PlatformService {
     if(c.type==='save.pool'){
       impact.related={plans:s.plans.filter(plan=>plan.range.poolId===p.id).map(plan=>plan.id),entitlements:s.entitlements.filter(e=>e.range.poolId===p.id).map(e=>e.memberId),projects:s.projects.filter(project=>project.range.poolId===p.id).map(project=>project.id),applications:s.applications.filter(app=>app.range.poolId===p.id).map(app=>app.id)};
       const before=s.pools.find(pool=>pool.id===p.id)?.entries??[],after=Array.isArray(p.entries)?p.entries as {definitionId:string;serviceId:string;open:boolean;weight?:number;priority?:number}[]:[];
+      for(const entry of after){
+        const service=s.services.find(item=>item.id===entry?.serviceId);
+        if(service)assertNewPoolSourceVerified(service,entry.definitionId,before);
+      }
       impact.modelChanges=[...new Set([...before.map(e=>`${e.serviceId}:${e.definitionId}`),...after.map(e=>`${e.serviceId}:${e.definitionId}`)])].map(key=>{
         const previous=before.find(e=>`${e.serviceId}:${e.definitionId}`===key),next=after.find(e=>`${e.serviceId}:${e.definitionId}`===key),definitionId=(next??previous)!.definitionId;
         const describe=(entry:typeof previous)=>!entry?'未加入':`${entry.open?'已开放':'未开放'} · ${s.services.find(service=>service.id===entry.serviceId)?.name??entry.serviceId} · 权重 ${entry.weight??1} / 优先级 ${entry.priority??0}`;
@@ -373,6 +378,7 @@ export class PlatformService {
       const previous=s.pools.find(pool=>pool.id===p.id);
       const nextShares=preparePoolCapacities(s,previous?.id??null,p.capacities,after,previewTime);
       const nextPool={id:previous?.id??newId('preview-pool'),name:String(p.name??'模型池'),entries:after,limits:limits(p.limits),capacities:nextShares};
+      assertPoolPreservesPlanReadiness(s,previous,nextPool);
       const draft={...s,pools:[...s.pools.filter(pool=>pool.id!==nextPool.id),nextPool]};
       assertCapacityConfiguration(draft,previewTime);
       if(nextShares.length||previous?.capacities?.length)capacityWindow=Math.floor(previewTime/60000);
@@ -484,6 +490,7 @@ export class PlatformService {
   }
   async verifyService(actorId:string,serviceId:string,body:Record<string,unknown>={}){
     const before=await this.repository.read();operator(activeMember(before,actorId),'verification.run');const service=pick(before.services,serviceId,'service');
+    if(body.expectedConfigVersion!==undefined&&body.expectedConfigVersion!==service.configVersion)throw new ConflictException('服务配置已变更，请核对最新配置后重新验证。');
     let endpoint:URL;
     try{endpoint=new URL(service.baseUrl);}catch{throw new BadRequestException('invalid service URL');}
     if(!['127.0.0.1','localhost','[::1]'].includes(endpoint.hostname)&&process.env.ALLOW_UPSTREAM_VALIDATION!=='true')throw new ForbiddenException('external model requests require explicit environment enablement');

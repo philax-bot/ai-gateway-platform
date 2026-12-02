@@ -4,7 +4,7 @@ import {useState} from 'react';
 import type {ModelService,VerificationRun,VerificationRunPage} from '@ai-gateway/contracts';
 import {summarizeVerification,modelProtocols} from '@ai-gateway/contracts';
 import {api} from './client';
-import {date,money,Panel,Status,Table} from './components';
+import {date,money,Panel,RowActions,Status,Table,type RowAction} from './components';
 import {entryReadiness} from './model-readiness';
 import type {PageProps} from './WorkspacePages';
 
@@ -68,7 +68,7 @@ export function ModelSetup({data:d,edit,setPage,refresh,detail}:Pick<PageProps,'
   const titles=[d.definitions.length?'先启用一个要提供的模型':'先登记一个要提供的模型','下一步：接通模型并确认价格','连接已就绪，下一步开放使用范围',`已有 ${opened.size} 个模型接通并开放`];
   const descriptions=[d.definitions.length?'当前登记的模型均已停用。可以启用已有模型，或按需要登记新模型，再继续连接服务。':'填写同事看到的名称和调用时使用的模型标识。保存后继续连接提供该模型的服务。',incomplete?'已验证的服务仍有价格未确认。输入、输出和缓存输入价格都确认后，才能用于调用；免费明确填 0。':unverified?'服务已保存，验证连接后才能继续开放。聊天模型探测三种协议；非聊天模型只验证目录连通性，不自动生成内容。':'填写服务地址、它提供的模型及价格。保存后验证连接，再继续开放。','把已接通的模型加入模型池并开放。模型池是一组可供开通方案、项目或应用选择的模型。','可以继续创建或选择人员开通方案。还可以按需要新增模型，已有配置在下方管理。'];
   const pricingRestricted=!!incomplete&&!hasPermission(d.actor,'pricing.write');
-  const primary=()=>step===0?edit.definition(d.definitions[0]):step===1?incomplete?edit.service(incomplete):unverified?void verify(unverified.id):edit.service(undefined,definitions[0]?.id):step===2?edit.pool(existingPool):setPage('onboarding');
+  const primary=()=>step===0?edit.definition(d.definitions[0]):step===1?incomplete?edit.service(incomplete):unverified?void verify(unverified.id):edit.service(undefined,definitions[0]?.id):step===2?edit.pool(existingPool,existingPool?.entries):setPage('onboarding');
   const label=step===0?d.definitions.length?'启用已有模型':'登记第一个模型':step===1?incomplete?'确认模型价格':unverified?'验证模型连接':'连接模型服务':step===2?existingPool?'调整并开放模型':'创建模型池并开放':'下一步：为人员开通';
   const modelName=(id:string)=>d.definitions.find(m=>m.id===id)?.name??id;
   if(!hasPermission(d.actor,'models.read'))return <Panel title="模型服务"><p role="alert">模型服务仅供运营管理。</p><button className="ghost" onClick={()=>setPage('home')}>返回首页</button></Panel>;
@@ -85,9 +85,22 @@ export function ModelSetup({data:d,edit,setPage,refresh,detail}:Pick<PageProps,'
     {lastRun&&<div className={`notice ${lastRun.state==='completed'&&summarizeVerification(lastRun).failed===0?'':'warning'}`} role="status"><strong>最近一次连接验证</strong><p>{runText(lastRun)}。诊断流量由平台承担内部成本，不扣人员、项目或应用额度，也不计入员工调用统计。</p><button className="link-button" onClick={()=>showRun(lastRun)}>查看逐协议诊断</button></div>}
     <Panel title="模型服务" actions={<button disabled={!hasPermission(d.actor,'models.write')} className="primary" onClick={()=>edit.service()}>接入模型服务</button>}>
       <p className="secondary">在这里管理连接、模型映射与价格。验证通过且价格完整后，前往模型池开放使用。</p>
-      <Table headers={['服务 / 提供模型','连接状态','价格确认','归属模型池','操作']} rows={d.services.map(s=>{
+      <Table headers={['服务 / 提供模型','连接状态','价格确认','归属模型池','操作']} actions rows={d.services.map(s=>{
         const pool=d.pools.find(p=>p.entries.some(e=>e.serviceId===s.id));
-        return [<>{s.name}<small className="cell-help">{s.baseUrl}</small><small className="cell-help">{s.mappings.map(m=>modelName(m.definitionId)).join('、')}</small></>,<>{connectionStatus(s.active?s.verification:'disabled')}<small className="cell-help">{s.verificationMessage}</small><small className="cell-help">{s.mappings.every(m=>(d.definitions.find(v=>v.id===m.definitionId)?.kind??'chat')!=='chat')?'非聊天模型仅检查目录连通性；未执行生成':s.protocolCapabilities?.configVersion===s.configVersion?modelProtocols.map(p=>`${p==='chat'?'Chat':p==='responses'?'Responses':'Messages'} 原生基础通过 ${s.mappings.filter(m=>s.protocolCapabilities?.mappings[m.definitionId]?.[p]?.status==='supported').length}/${s.mappings.length}`).join(' · '):'三协议未探测：Responses / Messages 暂经 Chat 适配'}</small></>,`${s.mappings.filter(m=>m.meter||[m.inputPrice,m.outputPrice,m.cachedInputPrice].every(p=>p!==null)).length} / ${s.mappings.length} 个模型`,pool?<button disabled={!hasPermission(d.actor,'models.write')} className="link-button" onClick={()=>edit.pool(pool)}>{pool.name}</button>:<button className="link-button" onClick={()=>setPage('pools')}>未入池 · 前往模型池</button>,<div className="inline-actions"><button disabled={!!checking||!hasPermission(d.actor,'models.write')} onClick={()=>edit.service(s)}>{hasPermission(d.actor,'pricing.write')?'编辑服务与价格':'编辑连接配置'}</button><button disabled={!!checking||!s.active||!hasPermission(d.actor,'verification.run')} title={!s.active?'请先启用服务':undefined} onClick={()=>void verify(s.id)}>{checking===s.id?'正在验证…':'验证连接'}</button>{hasPermission(d.actor,'pricing.write')&&<button onClick={()=>edit.pricing(s)}>调整计价</button>}<button disabled={!!checking||!hasPermission(d.actor,'verification.run')||s.mappings.every(mapping=>(d.definitions.find(model=>model.id===mapping.definitionId)?.kind??'chat')==='video')} onClick={()=>setAcceptance(s)}>实际接入验收</button><button disabled={!!checking} onClick={()=>void history(s.id)}>验证记录</button></div>];
+        const canWrite=hasPermission(d.actor,'models.write'),canVerify=hasPermission(d.actor,'verification.run'),canPrice=hasPermission(d.actor,'pricing.write');
+        const pricedAll=s.mappings.every(m=>m.meter||[m.inputPrice,m.outputPrice,m.cachedInputPrice].every(p=>p!==null));
+        const videoOnly=s.mappings.every(mapping=>(d.definitions.find(model=>model.id===mapping.definitionId)?.kind??'chat')==='video');
+        const editAction:RowAction={label:canPrice?'编辑服务与价格':'编辑连接配置',onClick:()=>edit.service(s),disabled:!canWrite,hint:canWrite?undefined:'无权限'};
+        const verifyAction:RowAction={label:'验证连接',onClick:()=>void verify(s.id),disabled:!!checking||!s.active||!canVerify,hint:!s.active?'先启用服务':!canVerify?'无权限':undefined};
+        const priceAction:RowAction={label:'调整计价',onClick:()=>edit.pricing(s),disabled:!canPrice,hint:canPrice?undefined:'无权限'};
+        const acceptAction:RowAction={label:'实际接入验收',onClick:()=>setAcceptance(s),disabled:!!checking||!canVerify||videoOnly,hint:videoOnly?'仅视频模型时不可用':!canVerify?'无权限':undefined};
+        const historyAction:RowAction={label:'验证记录',onClick:()=>void history(s.id),disabled:!!checking};
+        const primaryAction:RowAction=checking===s.id?{label:'正在验证…',busy:true}
+          :s.verification!=='passed'&&!verifyAction.disabled?verifyAction
+          :!pricedAll&&!priceAction.disabled?priceAction
+          :s.verification==='passed'&&pricedAll&&!pool?{label:'前往模型池',onClick:()=>setPage('pools')}
+          :editAction;
+        return [<>{s.name}<small className="cell-help">{s.baseUrl}</small><small className="cell-help">{s.mappings.map(m=>modelName(m.definitionId)).join('、')}</small></>,<>{connectionStatus(s.active?s.verification:'disabled')}<small className="cell-help">{s.verificationMessage}</small><small className="cell-help">{s.mappings.every(m=>(d.definitions.find(v=>v.id===m.definitionId)?.kind??'chat')!=='chat')?'非聊天模型仅检查目录连通性；未执行生成':s.protocolCapabilities?.configVersion===s.configVersion?modelProtocols.map(p=>`${p==='chat'?'Chat':p==='responses'?'Responses':'Messages'} 原生基础通过 ${s.mappings.filter(m=>s.protocolCapabilities?.mappings[m.definitionId]?.[p]?.status==='supported').length}/${s.mappings.length}`).join(' · '):'三协议未探测：Responses / Messages 暂经 Chat 适配'}</small></>,`${s.mappings.filter(m=>m.meter||[m.inputPrice,m.outputPrice,m.cachedInputPrice].every(p=>p!==null)).length} / ${s.mappings.length} 个模型`,pool?<button disabled={!hasPermission(d.actor,'models.write')} className="link-button" onClick={()=>edit.pool(pool)}>{pool.name}</button>:<span className="secondary">未入池</span>,<RowActions name={s.name} primary={primaryAction} secondary={primaryAction===verifyAction?undefined:verifyAction} groups={[{label:'配置',items:[editAction,priceAction]},{label:'验证与证据',items:[acceptAction,historyAction]}]}/>];
       })} empty="还没有模型服务。请先登记模型，再接入并验证服务。"/>
       <div className="actions"><button className="ghost" onClick={()=>setPage('catalog')}>查看模型登记</button><button className="ghost" onClick={()=>setPage('pools')}>管理模型池与开放范围</button><button className="ghost" onClick={()=>setPage('capacity')}>查看容量与保护</button></div>
     </Panel>
