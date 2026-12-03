@@ -17,7 +17,7 @@ const denyReasons:Record<string,string>={
   request_limit_exceeded:'输入过长或输出上限超过保护范围，请减少输入或调整输出上限。',
   no_quota:'当前用途没有有效额度，请到“我的额度”查看并申请。',
 };
-const examples=['把下面的会议记录整理为结论、待办和负责人','解释这段报错的原因，并给出最小修复步骤','把这段需求拆成可验收的任务清单'];
+const examples=['用三句话解释什么是 API，并举一个办公场景的例子','解释这段报错的原因，并给出最小修复步骤','把这段需求拆成可验收的任务清单'];
 /* 流式分片可能是心跳或半包，解析失败只跳过当前分片，不中断整段回复。 */
 function streamDelta(line:string):string|null{
   if(!line.startsWith('data:')||line.includes('[DONE]'))return null;

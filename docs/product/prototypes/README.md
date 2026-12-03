@@ -4,11 +4,6 @@
 
 同一个数据故事的三版视觉方案，用于评审对比。三者都**不是产品页面**：不进入 `apps/web` 构建，不复用任何页面级 CSS，页面实现仍以 [组件选型与样式契约](../ui-component-contract-v1.md) 为准。
 
-> **演示已进产品壳层（2026-10-30）**：三版视觉作为三个并列菜单页放在运营空间里，可直接在真实壳层中切换对照：
-> 「浅色驾驶舱」（`cockpit-light`，列表版）、「深蓝驾驶舱」（`cockpit-tech`，深蓝科技版）、「大屏驾驶舱」（`cockpit-beacon`，信标大屏版）。
-> 三页共用 `POST /api/v1/platform/analytics/usage` 的同一份聚合数据与同一套图表组件，只换皮肤与信息密度；页面内提供三版互跳、本月至今 / 近 7 天 / 近 30 天与费用 / Token / 请求切换。
-> 实现：`apps/web/src/cockpit-demo.tsx` + `apps/web/src/cockpit-demo.css`（全部规则限定在 `.demo-cockpit` 下，不改五套产品壳层）。这三个页面是演示页，不属于组件契约的产品页面。
->
 > **已落地（2026-10-30）**：信标浅色版的信息结构与交互已实现为产品页面 `apps/web/src/UsageCockpit.tsx`（导航「用量驾驶舱」，契约 4.5），数据来自 `POST /api/v1/platform/analytics/usage`；两版驾驶舱的图表成为契约 3.18 / 3.19 的共享组件（`apps/web/src/components-charts.tsx`）。本目录只保留为设计对照与回归参考，不再作为实现来源。
 
 | 文件 | 版本 | 说明 |

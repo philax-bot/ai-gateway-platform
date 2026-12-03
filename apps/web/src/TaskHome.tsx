@@ -2,11 +2,12 @@ import {PersonPicker} from './PersonPicker';
 import {memberIdentity} from './person-identity';
 import { useEffect, useState } from 'react';
 import {hasPermission} from '@ai-gateway/contracts';
-import type { PlatformSnapshot } from '@ai-gateway/contracts';
+import type { CallPage, PlatformSnapshot } from '@ai-gateway/contracts';
+import { api } from './client';
 import { date, money, Panel, Status } from './components';
 import type { PageProps } from './WorkspacePages';
 import { responsible } from './ApprovalCenter';
-import { availablePlanModels as availableModels,entryReadiness,planReadiness,planReadinessDetail,planRepairResource } from './model-readiness';
+import { availablePlanModels as availableModels,entryBlock,entryReadiness,planReadiness,planReadinessDetail,planRepairResource } from './model-readiness';
 
 function eligible(d:PlatformSnapshot,member:PlatformSnapshot['members'][number]){
   if(!member.active||(member.validUntil&&Date.parse(member.validUntil)<=Date.now()))return false;
@@ -15,8 +16,29 @@ function eligible(d:PlatformSnapshot,member:PlatformSnapshot['members'][number])
   return true;
 }
 
-export function OperationsHome({data:d,setPage}:Pick<PageProps,'data'|'setPage'>){
-  const usablePlans=d.plans.filter(p=>p.active&&availableModels(d,p).length),hasService=d.services.some(s=>s.active&&s.verification==='passed'&&s.mappings.some(m=>d.definitions.some(def=>def.active&&def.id===m.definitionId)&&[m.inputPrice,m.outputPrice,m.cachedInputPrice].every(p=>p!==null))),hasOpenPool=d.pools.some(p=>p.entries.some(e=>!entryReadiness(d,e)));
+function useFirstUseStatus(data:PlatformSnapshot,active:boolean,operations=false){
+  const subjectId=operations?undefined:data.actor.id;
+  const purpose=operations?'personal':undefined;
+  const recentSuccess=data.callLogs.some(call=>call.outcome==='completed'&&call.subjectType==='employee'&&
+    (subjectId===undefined||call.subjectId===subjectId)&&(purpose===undefined||call.purpose===purpose));
+  const [result,setResult]=useState<{data:PlatformSnapshot;status:'complete'|'pending'|'unavailable'}>();
+  useEffect(()=>{
+    if(!active||recentSuccess)return;
+    let current=true;
+    void api<CallPage>('/api/v1/platform/calls/query',{subjectType:'employee',subjectId,purpose,outcome:'completed',limit:1})
+      .then(page=>{if(current)setResult({data,status:page.items.length?'complete':'pending'});})
+      .catch(()=>{if(current)setResult({data,status:'unavailable'});});
+    return()=>{current=false;};
+  },[data,active,recentSuccess,subjectId,purpose]);
+  return recentSuccess?'complete':result?.data===data?result.status:'loading';
+}
+
+export function OperationsHome({data:d,setPage,active=true}:Pick<PageProps,'data'|'setPage'|'active'>){
+  const usablePlans=d.plans.filter(p=>p.active&&availableModels(d,p).length);
+  const hasService=d.services.some(s=>s.mappings.some(m=>!entryBlock(d,{serviceId:s.id,definitionId:m.definitionId,open:true})));
+  const hasOpenPool=d.pools.some(p=>p.entries.some(e=>!entryReadiness(d,e)));
+  const canReadCalls=hasPermission(d.actor,'calls.read.all');
+  const firstUse=useFirstUseStatus(d,active&&canReadCalls,true);
   const pending=d.approvals.filter(a=>a.status==='pending'&&responsible(d,a)).length,failed=d.approvals.filter(a=>['failed','approved'].includes(a.status)&&responsible(d,a)).length;
   /* hero 的主数值只表达“还能为谁开通”，不再汇总待办：待办数量只出现在上方队列行；
      费用采集失败时也不会被当成 0 加进合计。 */
@@ -24,17 +46,40 @@ export function OperationsHome({data:d,setPage}:Pick<PageProps,'data'|'setPage'>
   /* 口径：只统计本人有权处理的审批；待核对数量来自费用采集，采集失败时为未知，不显示为 0。 */
   const entitled=new Set(d.entitlements.filter(e=>e.status==='active'&&Date.parse(e.expiresAt)>Date.now()).map(e=>e.memberId)).size;
   const openModels=d.definitions.filter(def=>def.active).length,readyServices=d.services.filter(s=>s.active&&s.verification==='passed').length;
-  const blocked=!hasService?{title:'先接通一个可用模型',body:'验证模型连接并确认价格后，才能开放给同事使用。',label:'配置并验证模型',page:'models'}:!hasOpenPool?{title:'模型已接通，下一步开放使用范围',body:'选择允许同事使用的模型，保存到模型池。',label:'开放模型',page:'pools'}:!usablePlans.length?{title:'还需要一份人员开通方案',body:'把可用模型和每人额度保存为方案，开通时直接选用。',label:'设置开通方案',page:'plans'}:null;
+  const steps=[
+    {name:'接通模型',complete:hasService,title:'先接通一个可用模型',body:'验证模型连接并确认价格后，就可以开放给同事使用。',label:'配置并验证模型',page:'models'},
+    {name:'开放模型',complete:hasOpenPool,title:'开放模型使用范围',body:'在模型池中加入通过验证的模型，并开放给同事使用。',label:'开放模型',page:'pools'},
+    {name:'设置方案',complete:usablePlans.length>0,title:'设置人员开通方案',body:'选定模型池，设置每人的额度和有效期。',label:'设置开通方案',page:'plans'},
+    {name:'为同事开通',complete:entitled>0,title:'让同事开始使用 AI',body:'选择同事和开通方案，核对名单与金额后提交。',label:'为同事开通',page:'onboarding'},
+    {name:'确认首笔调用',complete:firstUse==='complete',title:'确认首笔员工调用',body:'请已开通的同事登录，在“在线使用”发送一条消息，再到调用记录核对结果。',label:'查看调用记录',page:'calls'},
+  ];
+  const nextSetup=steps.findIndex(step=>!step.complete);
+  const showGuide=firstUse!=='complete';
+  const needsSetup=nextSetup>=0&&(showGuide||nextSetup<3);
+  const nextStep=needsSetup?steps[nextSetup]:null;
+  const setupProgress=<ol className="journey-steps" aria-label="首次开通进度">{steps.map((step,i)=><li key={step.page} aria-current={i===nextSetup?'step':undefined}>{step.complete?'✓':i+1} {step.name}</li>)}</ol>;
+  const guideStatus=nextSetup===4&&canReadCalls?(firstUse==='loading'?'正在核对首笔调用…':firstUse==='unavailable'?'调用记录暂时无法读取，可稍后刷新核对。':null):null;
   return <>
     <Panel title="需要你处理"><div className="task-inbox">{[
       {count:pending,unit:'项',title:'申请待审批',action:'去处理',body:'查看申请人的用途，决定是否批准。',page:'approvals'},
       {count:failed,unit:'项',title:'批准后尚未生效',action:'去检查',body:'检查执行结果，处理失败或继续执行。',page:'approvals'},
       {count:d.pendingReviewCount,unit:'笔',title:'调用费用待核对',action:'去核对',body:'确认实际用量后，处理保留的预占。',page:'reviews'},
     ].filter(t=>t.count!==null&&t.count>0).map(t=><button key={t.title} className="task-row" aria-label={`${t.count} ${t.unit}${t.title}，${t.action}`} onClick={()=>setPage(t.page)}><span><strong>{t.count} {t.unit}{t.title}</strong><small>{t.body}</small></span><b>{t.action} →</b></button>)}{d.pendingReviewCount===null&&<button className="task-row" onClick={()=>setPage('monitoring')}><span><strong>调用费用统计待核验</strong><small>统计暂不可用，请先检查采集，再处理费用核对。</small></span><b>检查采集 →</b></button>}{!pending&&!failed&&d.pendingReviewCount===0&&<p className="secondary">当前没有待处理的审批或费用核对。</p>}</div></Panel>
-    <section className="panel task-hero"><span className="eyebrow">{blocked?'准备开始':'日常运营'}</span><h2>{blocked?.title??'让同事开始使用 AI'}</h2><p>{blocked?.body??'选择人员和现有方案，确认后开通。开通结果会告诉你接下来该做什么。'}</p><div className="task-hero-num"><span className="task-hero-val">{openable}</span><span className="task-hero-unit">人可开通</span></div><p className="task-hero-note">{blocked?'完成左侧这一步后即可为同事开通。':'有效身份且组织有效的同事；开通不创建密钥，同事用自己的账号直接在线使用。'}</p><button className="primary" onClick={()=>setPage(blocked?.page??'onboarding')}>{blocked?.label??'为同事开通'}</button><div className="task-hero-side"><span className="task-hero-side-title">当前运营口径</span><div className="task-hero-kv"><span>企业</span><b>{d.settings.name}</b></div><div className="task-hero-kv"><span>个人默认池</span><b>{d.pools.find(p=>p.id===d.settings.personalDefaultPoolId)?.name??'未设置'}</b></div><div className="task-hero-kv"><span>已开放模型</span><b>{d.definitions.filter(def=>def.active).length} 个</b></div></div></section>
+    <section className="panel task-hero"><span className="eyebrow">{showGuide?'首次开通':'日常运营'}</span><h2>{nextStep?.title??'让同事开始使用 AI'}</h2><p>{nextStep?.body??'选择人员和现有方案，确认后开通。同事可用自己的账号登录并在线使用。'}</p><div className="task-hero-num"><span className="task-hero-val">{openable}</span><span className="task-hero-unit">人可开通</span></div>
+      {guideStatus&&<p className="task-hero-note" role="status">{guideStatus}</p>}
+      {nextStep?.page==='calls'&&!canReadCalls?<p className="task-hero-note">请有企业调用记录权限的运营同事确认结果。</p>:<button className="primary" onClick={()=>setPage(nextStep?.page??'onboarding')}>{nextStep?.label??'为同事开通'}</button>}<div className="task-hero-side"><span className="task-hero-side-title">当前运营口径</span><div className="task-hero-kv"><span>企业</span><b>{d.settings.name}</b></div><div className="task-hero-kv"><span>个人默认池</span><b>{d.pools.find(p=>p.id===d.settings.personalDefaultPoolId)?.name??'未设置'}</b></div><div className="task-hero-kv"><span>已开放模型</span><b>{d.definitions.filter(def=>def.active).length} 个</b></div></div></section>
+    {showGuide&&<Panel title="首次开通进度">{setupProgress}</Panel>}
+    <details className="disclosure"><summary>上手引导</summary>
+      <h3>从模型接入到员工首次调用</h3>
+      {!showGuide&&setupProgress}
+      <ul>
+        <li>在“模型服务”验证连接并确认计价，再把模型加入模型池并开放使用。缺少计价权限时，请由财务运营确认。</li>
+        <li>根据模型池和每人额度设置开通方案。在“为人员开通”选择同事，核对额度、有效期和跳过原因后提交。</li>
+        <li>请同事登录“在线使用”发出消息。在“调用记录”按人员和时间核对，必要时用请求编号查看详情。</li>
+      </ul>
+    </details>
     {/* 统计条只放开通范围读数；待办数量与动作都在上方队列行，不再重复。 */}
     <div className="metric-grid">{[{label:'可用开通方案',value:usablePlans.length,hint:'包含可用模型'},{label:'已开通人员',value:entitled,hint:'权益有效且未到期'},{label:'已开放模型',value:openModels,hint:'已启用并可被开放'},{label:'已验证模型服务',value:readyServices,hint:'连接验证通过'}].map(item=><article className="metric" key={item.label}><span>{item.label}</span><strong>{item.value}</strong><small>{item.hint}</small></article>)}</div>
-    <p className="secondary">需要排查服务或查看调用记录时，可从导航中的“配置与排查”进入。</p>
   </>;
 }
 
@@ -93,24 +138,47 @@ export function EnableColleague({data:d,run,setPage,edit}:Pick<PageProps,'data'|
   </Panel>;
 }
 
-export function EmployeeHome({data:d,purposeId,setPurpose,setPage,edit}:Pick<PageProps,'data'|'purposeId'|'setPurpose'|'setPage'|'edit'>){
+export function EmployeeHome({data:d,purposeId,setPurpose,setPage,edit,active=true}:Pick<PageProps,'data'|'purposeId'|'setPurpose'|'setPage'|'edit'|'active'>){
   const purpose=d.purposes.find(p=>p.id===purposeId)??d.purposes[0],ready=purpose.status==='ready',blockedByModel=['model_unavailable','price_unconfigured'].includes(purpose.status);
+  const firstUse=useFirstUseStatus(d,active&&ready);
+  const readyModels=purpose.models.filter(model=>model.status==='ready');
+  const canChat=readyModels.some(model=>(d.definitions.find(def=>def.modelId===model.modelId)?.kind??'chat')==='chat');
+  const firstConversation=ready&&canChat&&firstUse==='pending';
   const waiting=d.approvals.find(a=>a.applicantId===d.actor.id&&['pending','approved','failed'].includes(a.status)&&((purpose.projectId&&a.objectId===purpose.projectId)||(!purpose.projectId&&['personal_open','personal_topup'].includes(a.kind))));
   const incoming=d.approvals.filter(a=>['pending','approved','failed'].includes(a.status)&&responsible(d,a)),ownedApp=d.applications.find(a=>a.ownerId===d.actor.id&&a.active);
   const roleTask=incoming.length>0?<Panel title={`有 ${incoming.length} 项申请需要你处理`} actions={<button className="primary" onClick={()=>setPage('approvals',incoming[0].id)}>处理申请</button>}><p className="secondary">按当前审批职责处理申请。个人是否开通 AI 使用不影响审批。</p></Panel>:ownedApp?<Panel title="继续应用接入" actions={<button className="primary" onClick={()=>setPage('applications',ownedApp.id)}>进入应用</button>}><p className="secondary">{ownedApp.name} · 使用应用独立的模型、额度和密钥。个人办公开通可按需申请。</p></Panel>:null;
-  const title=ready?'今天想用 AI 做什么？':blockedByModel?'当前模型暂时无法使用':waiting?'你的申请正在处理中':purpose.status==='not_open'?'先开通，就能开始使用':'这个用途需要补充额度';
+  const requestTitle=waiting?.status==='failed'?'申请执行失败，等待处理':waiting?.status==='approved'?'申请已批准，等待生效':'你的申请正在处理中';
+  const title=ready?(firstConversation?'开始第一次对话':'今天想用 AI 做什么？'):blockedByModel?'当前模型暂时无法使用':waiting?requestTitle:purpose.status==='not_open'?'先开通，就能开始使用':'这个用途需要补充额度';
   const request=()=>purpose.projectId?edit.request('project_member_quota',purpose.projectId):purpose.status==='not_open'?edit.request('personal_open'):setPage('quota');
+  const nextLabel=ready?(canChat?'在线使用':'打开多模态工作台'):blockedByModel?'查看模型与额度':waiting?'查看申请进度':purpose.status==='not_open'?'申请开通':'查看并申请额度';
+  function openNextStep(){
+    if(ready)setPage(canChat?'online':'multimodal');
+    else if(blockedByModel)setPage('quota');
+    else if(waiting)setPage('approvals',waiting.id);
+    else request();
+  }
   /* hero 的数值块只负责“此刻可用什么”：余额、上限与本人申请数；具体来源批次在额度页。 */
-  const readyModels=purpose.models.filter(m=>m.status==='ready').length,limit=Math.max(0,...purpose.models.map(m=>m.largestBatchAmount)),openRequests=d.approvals.filter(a=>a.applicantId===d.actor.id&&['pending','approved','failed'].includes(a.status)).length;
+  const limit=Math.max(0,...purpose.models.map(m=>m.largestBatchAmount)),openRequests=d.approvals.filter(a=>a.applicantId===d.actor.id&&['pending','approved','failed'].includes(a.status)).length;
   const personal=<section className="panel task-hero"><span className="eyebrow">{d.actor.name}，你好</span><h2>{title}</h2>{d.purposes.length>1&&<label className="purpose-select">本次使用用途<select value={purpose.id} onChange={e=>setPurpose(e.target.value)}>{d.purposes.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label>}
-    <p>{ready?`可使用 ${purpose.models.filter(m=>m.status==='ready').map(m=>m.name).join('、')}。直接输入任务即可，无需配置密钥。`:blockedByModel?'请联系企业运营检查模型连接或价格配置，当前无需追加额度。':waiting?'处理结果会通过站内通知告知你，可在“我的申请”中查看进度和处理意见。':purpose.status==='not_open'?'提交你的使用需求，由企业运营开通模型和额度。':'已有的使用范围保留，补充对应来源的额度后可继续使用。'}</p>
+    <p>{ready?`可使用 ${readyModels.map(m=>m.name).join('、')}。${firstConversation?'进入在线使用，选择一条例题或输入自己的问题，确认预估费用后发送。':canChat?'直接输入任务即可，无需配置密钥。':'可在多模态工作台选择任务类型并开始使用。'}`:blockedByModel?'请联系企业运营检查模型连接或价格配置，当前无需追加额度。':waiting?'处理结果会通过站内通知告知你，可在“我的申请”中查看进度和处理意见。':purpose.status==='not_open'?'提交你的使用需求，由企业运营开通模型和额度。':'已有的使用范围保留，补充对应来源的额度后可继续使用。'}</p>
     {ready&&<div className="task-hero-num"><span className="task-hero-cur" aria-hidden="true">¥</span><span className="task-hero-val">{purpose.availableAmount.toLocaleString('zh-CN',{minimumFractionDigits:2,maximumFractionDigits:6})}</span><span className="task-hero-unit">可用余额</span></div>}
     <p className="task-hero-note">{ready?`${purpose.name} · 单次调用上限 ${money(limit)}`:'开通后可在这里看到可用余额与上限。'}</p>
-    <button className={roleTask?'ghost':'primary'} onClick={()=>ready?setPage('online'):blockedByModel?setPage('quota'):waiting?setPage('approvals',waiting.id):request()}>{ready?'在线使用':blockedByModel?'查看模型与额度':waiting?'查看申请进度':purpose.status==='not_open'?'申请开通':'查看并申请额度'}</button>
+    <button className={roleTask?'ghost':'primary'} onClick={openNextStep}>{nextLabel}</button>
     {ready&&<p className="secondary"><span className="task-hero-balance">{purpose.name} · 用途余额 {money(purpose.availableAmount)}</span> <button className="link-button" onClick={()=>setPage('quota')}>查看额度</button></p>}
-    {ready&&<div className="task-hero-side"><span className="task-hero-side-title">当前用途</span><div className="task-hero-kv"><span>可用模型</span><b>{readyModels} 个</b></div><div className="task-hero-kv"><span>单次调用上限</span><b>{money(limit)}</b></div><div className="task-hero-kv"><span>我的申请</span><b>{openRequests} 项</b></div></div>}
+    {ready&&<div className="task-hero-side"><span className="task-hero-side-title">当前用途</span><div className="task-hero-kv"><span>可用模型</span><b>{readyModels.length} 个</b></div><div className="task-hero-kv"><span>单次调用上限</span><b>{money(limit)}</b></div><div className="task-hero-kv"><span>我的申请</span><b>{openRequests} 项</b></div></div>}
   </section>;
-  return <>{roleTask}{roleTask&&!ready?<details className="disclosure"><summary>个人日常使用（按需开通）</summary>{personal}</details>:personal}{ready&&<div className="secondary-path"><strong>想在编程工具中使用？</strong><p>需要一把绑定当前用途的密钥，以及工具接入地址。</p><button className="link-button" onClick={()=>setPage('keys')}>查看密钥与接入指引 →</button></div>}
+  return <>{roleTask}{roleTask&&!ready?<details className="disclosure"><summary>个人日常使用（按需开通）</summary>{personal}</details>:personal}
+    <details className="disclosure"><summary>上手引导</summary>
+      <h3>从选择用途到发出请求</h3>
+      <ul>
+        <li>日常办公选个人用途，项目任务选对应项目。到“我的额度”查看当前用途的余额和来源。</li>
+        <li>未开通时提交申请；额度不足时进入“我的额度”查看可申请的来源。模型连接或价格异常时，请联系运营。</li>
+        <li>在“在线使用”选择一条示例或输入问题，查看预估费用后发送。图片、语音和视频任务从多模态工作台开始。</li>
+        <li>网页内可直接使用。编程工具和程序接入可打开“密钥与接入”。应用的模型、额度和密钥由应用负责人管理。</li>
+      </ul>
+      <button type="button" className="link-button" onClick={openNextStep}>{nextLabel}</button>
+    </details>
+    {ready&&<div className="secondary-path"><strong>想在编程工具中使用？</strong><p>需要一把绑定当前用途的密钥，以及工具接入地址。</p><button className="link-button" onClick={()=>setPage('keys')}>查看密钥与接入指引 →</button></div>}
     {d.approvals.some(a=>a.applicantId===d.actor.id)&&<details className="disclosure"><summary>最近申请与处理结果</summary>{d.approvals.filter(a=>a.applicantId===d.actor.id).slice(-3).reverse().map(a=><div className="task-row" key={a.id}><span><strong>{a.scenario||'额度与开通申请'}</strong><small>{a.decisionReason||'等待处理'} · {date(a.createdAt)}</small></span><Status value={a.status}/></div>)}<button className="link-button" onClick={()=>setPage('approvals')}>查看我的申请</button></details>}
   </>;
 }

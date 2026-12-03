@@ -3,6 +3,8 @@ import { useCallback, useLayoutEffect, useState } from 'react';
 export type UiDesign = 'classic' | 'next' | 'sidebar' | 'azure' | 'beacon';
 
 const STORAGE_KEY = 'signal-atlas.ui';
+// Keep the fallback in sync with the pre-paint script in index.html.
+const DEFAULT_UI_DESIGN: UiDesign = 'beacon';
 /** Every selectable design. Keep in sync with the pre-paint script in index.html. */
 export const UI_DESIGNS: readonly UiDesign[] = ['azure', 'beacon', 'sidebar', 'next', 'classic'];
 
@@ -11,14 +13,14 @@ function isDesign(value: string | null | undefined): value is UiDesign {
 }
 
 export function readUiDesign(): UiDesign {
-  if (typeof window === 'undefined') return 'sidebar';
+  if (typeof window === 'undefined') return DEFAULT_UI_DESIGN;
   try {
     const requested = new URLSearchParams(window.location.search).get('ui');
     if (isDesign(requested)) return requested;
     const stored = window.localStorage.getItem(STORAGE_KEY);
-    return isDesign(stored) ? stored : 'sidebar';
+    return isDesign(stored) ? stored : DEFAULT_UI_DESIGN;
   } catch {
-    return 'sidebar';
+    return DEFAULT_UI_DESIGN;
   }
 }
 

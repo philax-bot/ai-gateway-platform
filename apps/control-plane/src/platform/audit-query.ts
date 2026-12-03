@@ -10,7 +10,7 @@ const actionNames:Record<string,string>={
   'project.reclaim':'回收项目预算','project.return':'退回成员额度','project.extend':'延长项目额度','application.reclaim':'回收应用额度','application.extend':'延长应用额度',
   'save.project':'保存项目','project.members':'调整项目成员','project.fund':'发放项目预算','project.allocate':'分配项目成员额度','project.end':'结束项目','project.closed':'记录项目回收',
   'save.application':'保存应用','application.fund':'发放应用额度','application.billing_changed':'切换应用计费模式','approval.submit':'提交申请','approval.withdraw':'撤回申请','approval.close':'关闭未生效申请','approval.decide':'处理审批','approval.execute':'执行已批准事项','approval.repair':'修正执行参数','approval.execution_repaired':'记录审批修正','approval.execution_failed':'记录审批执行失败',
-  'key.issue':'签发密钥','key.status':'调整密钥状态','keys.status':'批量调整密钥','settings.update':'调整企业设置','settings.retention':'调整保留策略','retention.run':'清理运行辅助记录','notification.read':'读取站内通知','periodic.run':'检查周期发放','usage.reconcile':'核对调用费用',
+  'key.issue':'签发密钥','key.status':'调整密钥状态','keys.status':'批量调整密钥','settings.update':'调整企业设置','settings.retention':'调整保留策略','retention.run':'清理运行辅助记录','notification.read':'读取站内通知','notification.read_all':'批量标记通知已读','periodic.run':'检查周期发放','usage.reconcile':'核对调用费用',
   'credential.save':'维护上游凭据','pricing.update':'调整模型计价','save.shared-capacity':'登记或调整共享容量','alert.silence':'调整告警静默','notification.channel.save':'配置通知接收端','notification.delivery.retry':'重试通知投递','save.alert-rule':'保存告警规则','alert.ack':'知晓告警','alert.opened':'触发业务告警','alert.recovered':'恢复业务告警','alert.collection_opened':'记录采集故障','alert.collection_recovered':'记录采集恢复',
 };
 const systems:Record<string,string>={system:'系统','system:monthly':'周期发放任务','system:monitor':'监控任务','system:retention':'保留策略任务'};
@@ -41,7 +41,7 @@ export function describeAudit(s:WorkspaceState,entry:AuditEntry):AuditRecord{
     else if(entry.action==='retention.run')objectName='通知、告警与过期会话';
     else if(entry.action==='keys.status')objectName=`${Array.isArray(d.keys)?d.keys.length:'多'}把用途密钥`;
     else if(entry.action==='distribution.execute')objectName=`${string(plan.name)||'人员开通与发放'} · ${Array.isArray(d.memberIds)?d.memberIds.length:'多'}人`;
-    else if(entry.action==='notification.read')objectName='站内通知';
+    else if(entry.action==='notification.read'||entry.action==='notification.read_all')objectName='站内通知';
     else if(entry.action==='periodic.run')objectName='周期发放任务';
     else if(entry.action.startsWith('alert.collection_'))objectName='运行监控采集';
     else if(entry.action.startsWith('approval.')){

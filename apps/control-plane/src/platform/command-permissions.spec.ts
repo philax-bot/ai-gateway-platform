@@ -14,6 +14,23 @@ describe('command retries respect current responsibility without repeating busin
   async function app(){return save('save.application',{initialAmount:1,validity:'permanent',billingMode:'quota',name:'交接应用',ownerId:employee,organizationId:'org-demo',range});}
   async function project(){return save('save.project',{initialAmount:1,validity:'permanent',name:'交接项目',managerId:employee,range});}
 
+  it('marks only the signed-in recipient’s unread notifications in one command',async()=>{
+    const previousRead='2026-01-01T00:00:00.000Z';
+    await repository.transact(async tx=>{
+      for(const [id,recipientId,readAt] of [['own-unread',employee,null],['own-read',employee,previousRead],['other-unread',operator,null]] as const){
+        tx.state.notifications.push({id,recipientId,readAt,title:id,body:'fixture',objectId:'fixture',objectType:'alert',createdAt:previousRead});
+      }
+    });
+    const command=input('notification.read_all',{});
+    expect((await platform.execute(employee,command)).result).toEqual({count:1});
+    expect((await platform.execute(employee,command)).replayed).toBe(true);
+    expect((await platform.execute(employee,input('notification.read_all',{}))).result).toEqual({count:0});
+    const notices=(await repository.read()).notifications;
+    expect(notices.find(notice=>notice.id==='own-unread')?.readAt).toEqual(expect.any(String));
+    expect(notices.find(notice=>notice.id==='own-read')?.readAt).toBe(previousRead);
+    expect(notices.find(notice=>notice.id==='other-unread')?.readAt).toBeNull();
+  });
+
   it('does not return an old application key response after ownership moves',async()=>{
     const application=await app(),issue=input('key.issue',{name:'旧负责人接入',purpose:'application',applicationId:application.id});await execute(issue,employee);
     await save('save.application',{...application,ownerId:next.id});await expect(platform.applicationDetail(employee,application.id)).rejects.toMatchObject({status:403});

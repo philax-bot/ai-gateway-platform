@@ -1,4 +1,4 @@
-import { useEffect, useRef, type Ref } from 'react';
+import { useEffect, useRef, type ReactNode, type Ref } from 'react';
 import { DesignSwitch, Icon, navIcon } from './v2';
 import type { UiDesign } from './ui-mode';
 import type { NavEntry, OpenTab } from './v3';
@@ -11,14 +11,12 @@ interface TopBarProps {
   actorName: string;
   admin: boolean;
   isOps: boolean;
-  notificationsActive: boolean;
-  unread: number;
+  notificationControl: ReactNode;
   mode: UiDesign;
   onModeChange: (mode: UiDesign) => void;
   onNavigateHome: () => void;
   onSwitchSpace: (operations: boolean) => void;
   onSearch: () => void;
-  onNotifications: () => void;
   onLogout: () => void;
   menuOpen: boolean;
   onMenu: () => void;
@@ -26,7 +24,7 @@ interface TopBarProps {
   covered?: boolean;
 }
 
-export function V4TopBar({ actorName, admin, isOps, notificationsActive, unread, mode, onModeChange, onNavigateHome, onSwitchSpace, onSearch, onNotifications, onLogout, menuOpen, onMenu, menuButtonRef, covered }: TopBarProps) {
+export function V4TopBar({ actorName, admin, isOps, notificationControl, mode, onModeChange, onNavigateHome, onSwitchSpace, onSearch, onLogout, menuOpen, onMenu, menuButtonRef, covered }: TopBarProps) {
   const initial = Array.from(actorName.trim())[0] ?? '·';
   return <header className="v4-topbar" inert={covered ? true : undefined}>
     <div className="v4-topbar-inner">
@@ -44,7 +42,7 @@ export function V4TopBar({ actorName, admin, isOps, notificationsActive, unread,
         : <span className="v4-space-static">个人空间</span>}
       <div className="v4-topbar-actions">
         <button type="button" className="v4-search" onClick={onSearch} aria-label="搜索页面" title="搜索页面（Ctrl+K）"><Icon name="search" size={15} /><span className="search-label">搜索</span><kbd>Ctrl K</kbd></button>
-        <button type="button" className={`v4-icon-button ${notificationsActive ? 'active' : ''}`} onClick={onNotifications} aria-label={unread ? `通知，${unread} 条未读` : '通知'} title="通知"><Icon name="bell" size={17} />{unread > 0 && <span className="v4-badge">{unread > 99 ? '99+' : unread}</span>}</button>
+        {notificationControl}
         <DesignSwitch mode={mode} onChange={onModeChange} className="v4-top-switch" />
         <div className="v4-user">
           <span className="v4-avatar" aria-hidden="true">{initial}</span>

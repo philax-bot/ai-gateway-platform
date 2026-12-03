@@ -1,9 +1,10 @@
 import {memberLabel} from './person-identity';
 import {MultimodalWorkbench} from './MultimodalWorkbench';
 import {MediaTasks} from './MediaTasks';
+import {NotificationInbox} from './NotificationInbox';
 import {hasPermission} from '@ai-gateway/contracts';
 import type { ReactNode } from 'react';
-import type { PlatformSnapshot } from '@ai-gateway/contracts';
+import type { Notification, PlatformSnapshot } from '@ai-gateway/contracts';
 import { batchAppliesToMember,batchModelNames,batchSourceName,fundingSourceSummary,fundingSources,purposeBatches } from './quota-view';
 import { date, money, Panel, RowActions, Table } from './components';
 import { makeEditors, type RunCommand } from './editors';
@@ -15,7 +16,6 @@ import { CallExplorer } from './CallExplorer';
 import { Monitoring } from './Monitoring';
 import { UsageCockpit } from './UsageCockpit';
 import { UsageLeaderboard } from './UsageLeaderboard';
-import { CockpitBeaconDemo, CockpitLightDemo, CockpitTechDemo } from './cockpit-demo';
 import { ApprovalCenter } from './ApprovalCenter';
 import { KeyManager } from './KeyManager';
 import { Projects } from './Projects';
@@ -33,8 +33,8 @@ import { organizationEnabled,organizationPath,organizationTree } from './organiz
 
 export { approvalLabels } from './ApprovalCenter';
 export type DetailContent=ReactNode|((data:PlatformSnapshot,edit:ReturnType<typeof makeEditors>)=>ReactNode);
-export interface PageProps {data:PlatformSnapshot;page:string;targetId?:string|null;active?:boolean;isOps:boolean;edit:ReturnType<typeof makeEditors>;purposeId:string;setPurpose:(value:string)=>void;setPage:(value:string,id?:string)=>void;onlineModelRequest?:OnlineModelRequest;onUseModel:(purposeId:string,modelId:string)=>void;run:RunCommand;refresh:()=>Promise<boolean>;action:(work:()=>Promise<unknown>)=>void;detail:(title:string,content:DetailContent)=>void}
-export function WorkspacePages({data:d,page,targetId,active=true,isOps,edit,purposeId,setPurpose,setPage,onlineModelRequest,onUseModel,run,refresh,action,detail}:PageProps){
+export interface PageProps {data:PlatformSnapshot;page:string;targetId?:string|null;active?:boolean;isOps:boolean;edit:ReturnType<typeof makeEditors>;purposeId:string;setPurpose:(value:string)=>void;setPage:(value:string,id?:string)=>void;onOpenNotification:(notice:Notification)=>void;onlineModelRequest?:OnlineModelRequest;onUseModel:(purposeId:string,modelId:string)=>void;run:RunCommand;refresh:()=>Promise<boolean>;action:(work:()=>Promise<unknown>)=>void;detail:(title:string,content:DetailContent)=>void}
+export function WorkspacePages({data:d,page,targetId,active=true,isOps,edit,purposeId,setPurpose,setPage,onOpenNotification,onlineModelRequest,onUseModel,run,refresh,action,detail}:PageProps){
   const admin=d.actor.roles.includes('operator'),memberName=(id:string)=>memberLabel(d,id);
   const poolName=(id:string)=>d.pools.find(p=>p.id===id)?.name??id;
   const limitDescription=(value:PlatformSnapshot['settings']['limits'])=>value.mode==='none'?'本级不额外限制':value.mode==='inherit'?'继承企业默认保护':[['RPM',value.rpm],['TPM',value.tpm],['并发',value.concurrency],['单次输出',value.maxOutputTokens]].filter(([,v])=>v!==undefined).map(([label,v])=>`${label} ${v}`).join(' · ')||'本级未设置数值';
@@ -49,11 +49,8 @@ export function WorkspacePages({data:d,page,targetId,active=true,isOps,edit,purp
     case 'reviews':return <CallExplorer key="reviews" data={d} kind="reviews" reconcile={edit.reconcile} detail={detail} active={active} targetId={targetId} setPage={setPage}/>;
     case 'usage':return <UsageCockpit data={d} active={active} setPage={setPage} edit={edit}/>;
     case 'leaderboard':return <UsageLeaderboard data={d} active={active} setPage={setPage} edit={edit} targetId={targetId}/>;
-    case 'cockpit-light':return <CockpitLightDemo data={d} active={active} setPage={setPage}/>;
-    case 'cockpit-tech':return <CockpitTechDemo data={d} active={active} setPage={setPage}/>;
-    case 'cockpit-beacon':return <CockpitBeaconDemo data={d} active={active} setPage={setPage}/>;
-    case 'overview':return <OperationsHome data={d} setPage={setPage}/>;
-    case 'home':return <EmployeeHome data={d} purposeId={purposeId} setPurpose={setPurpose} setPage={setPage} edit={edit}/>;
+    case 'overview':return <OperationsHome data={d} setPage={setPage} active={active}/>;
+    case 'home':return <EmployeeHome data={d} purposeId={purposeId} setPurpose={setPurpose} setPage={setPage} edit={edit} active={active}/>;
     case 'models':return <ModelSetup data={d} edit={edit} setPage={setPage} refresh={refresh} detail={detail}/>;
     case 'providers':return <Providers data={d} edit={edit} setPage={setPage} detail={detail} targetId={targetId}/>;
     case 'pools':return <ModelPools data={d} edit={edit} setPage={setPage} targetId={targetId}/>;
@@ -107,7 +104,7 @@ export function WorkspacePages({data:d,page,targetId,active=true,isOps,edit,purp
       {admin&&<RetentionSettings data={d} edit={edit} run={run}/>}
       <OperationAudit data={d} detail={detail}/>
     </>;
-    case 'notifications':return <Panel title="站内通知">{d.notifications.length?d.notifications.slice().reverse().map(n=><article className="resource-card" key={n.id}><div className="section-head"><h3>{n.title}</h3>{!n.readAt&&<button className="ghost" onClick={()=>action(()=>run('notification.read',{id:n.id},false))}>标为已读</button>}</div><p>{n.body}</p><small>{date(n.createdAt)}</small>{['alert','approval'].includes(n.objectType)&&<button className="link-button" onClick={()=>setPage(n.objectType==='alert'?'monitoring':'approvals',n.objectId)}>查看原始事项</button>}</article>):<div className="empty">还没有通知。审批结果、额度变化和运行告警会显示在这里。</div>}</Panel>;
+    case 'notifications':return <NotificationInbox notices={d.notifications} refresh={refresh} onOpen={onOpenNotification}/>;
     default:return null;
   }
 }

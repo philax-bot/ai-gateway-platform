@@ -66,3 +66,8 @@ export const loadWorkspace=()=>api<PlatformSnapshot>('/api/v1/platform/state');
 export interface Preview { impact:Record<string,unknown>;revision:number;previewToken:string }
 export const previewCommand=(command:PlatformCommand)=>api<Preview>('/api/v1/platform/preview',command);
 export const executeCommand=(command:PlatformCommand)=>api<{result:unknown;revision:number;replayed:boolean}>('/api/v1/platform/commands',command);
+export async function markNotificationsRead(refresh:()=>Promise<boolean>,id?:string){
+  const response=await executeCommand({type:id===undefined?'notification.read_all':'notification.read',payload:id===undefined?{}:{id},idempotencyKey:crypto.randomUUID()});
+  if(!await refresh())throw new Error('已提交已读操作，但通知未刷新，请稍后重新查看。');
+  return id===undefined?(response.result as {count:number}).count:1;
+}

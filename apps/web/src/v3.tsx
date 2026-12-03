@@ -1,4 +1,4 @@
-import { useEffect, useRef, type Ref } from 'react';
+import { useEffect, useRef, type ReactNode, type Ref } from 'react';
 import { DesignSwitch, Icon, SignalMark, navIcon } from './v2';
 import type { UiDesign } from './ui-mode';
 
@@ -9,14 +9,12 @@ interface PlatformBarProps {
   actorName: string;
   admin: boolean;
   isOps: boolean;
-  page: string;
-  unread: number;
+  notificationControl: ReactNode;
   mode: UiDesign;
   onModeChange: (mode: UiDesign) => void;
   onNavigate: (page: string) => void;
   onSwitchSpace: (operations: boolean) => void;
   onSearch: () => void;
-  onNotifications: () => void;
   onLogout: () => void;
   menuOpen: boolean;
   onMenu: () => void;
@@ -24,7 +22,7 @@ interface PlatformBarProps {
   covered?: boolean;
 }
 
-export function V3PlatformBar({ actorName, admin, isOps, page, unread, mode, onModeChange, onNavigate, onSwitchSpace, onSearch, onNotifications, onLogout, menuOpen, onMenu, menuButtonRef, covered }: PlatformBarProps) {
+export function V3PlatformBar({ actorName, admin, isOps, notificationControl, mode, onModeChange, onNavigate, onSwitchSpace, onSearch, onLogout, menuOpen, onMenu, menuButtonRef, covered }: PlatformBarProps) {
   const initial = Array.from(actorName.trim())[0] ?? '·';
   return <header className="v3-platformbar" inert={covered ? true : undefined}>
     <div className="v3-platformbar-inner">
@@ -39,7 +37,7 @@ export function V3PlatformBar({ actorName, admin, isOps, page, unread, mode, onM
       </div> : <span className="v3-platform-static">个人<span className="v3-platform-suffix">空间</span></span>}
       <div className="v3-platform-actions">
         <button type="button" className="v2-search v3-top-search" onClick={onSearch} aria-label="搜索页面" title="搜索页面（Ctrl+K）"><Icon name="search" size={16} /><span>搜索</span><kbd>Ctrl K</kbd></button>
-        <button type="button" className={`v2-icon-button ${page === 'notifications' ? 'active' : ''}`} onClick={onNotifications} aria-label={unread ? `通知，${unread} 条未读` : '通知'} title="通知"><Icon name="bell" size={18} />{unread > 0 && <span className="v2-badge">{unread > 99 ? '99+' : unread}</span>}</button>
+        {notificationControl}
         <DesignSwitch mode={mode} onChange={onModeChange} className="v3-top-switch" />
         <div className="v2-user">
           <span className="v2-avatar" aria-hidden="true">{initial}</span>

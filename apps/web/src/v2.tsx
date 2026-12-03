@@ -38,7 +38,7 @@ export function Icon({ name, size = 18 }: { name: IconName; size?: number }) {
 export function navIcon(id: string): IconName {
   if(id==='available')return 'chip';
   return ({
-    overview: 'home', usage:'chart', leaderboard:'signal', 'cockpit-light':'chart', 'cockpit-tech':'signal', 'cockpit-beacon':'grid', home: 'home', onboarding: 'userPlus', online: 'spark', multimodal:'spark','media-tasks':'list', agent:'spark',
+    overview: 'home', usage:'chart', leaderboard:'signal', home: 'home', onboarding: 'userPlus', online: 'spark', multimodal:'spark','media-tasks':'list', agent:'spark',
     quota: 'wallet', plans:'checklist', approvals: 'inbox', projects: 'folder', applications: 'grid',
     catalog:'chip', models: 'chip', pools:'grid', capacity:'sliders', members: 'users', keys: 'key', monitoring: 'activity',
     safety:'checklist', calls: 'list', reviews: 'checklist', settings: 'sliders', notifications: 'bell',
@@ -79,17 +79,16 @@ export interface V2HeaderProps {
   modelManagement?: string[];
   secondaryLabel: string;
   labels: Record<string, string>;
-  unread: number;
+  notificationControl: ReactNode;
   mode: UiDesign;
   onModeChange: (mode: UiDesign) => void;
   onNavigate: (page: string) => void;
   onSwitchSpace: (operations: boolean) => void;
   onSearch: () => void;
-  onNotifications: () => void;
   onLogout: () => void;
 }
 
-export function V2Header({ actorName, workspaceName, admin, isOps, page, primary, secondary, modelManagement=[], secondaryLabel, labels, unread, mode, onModeChange, onNavigate, onSwitchSpace, onSearch, onNotifications, onLogout }: V2HeaderProps) {
+export function V2Header({ actorName, workspaceName, admin, isOps, page, primary, secondary, modelManagement=[], secondaryLabel, labels, notificationControl, mode, onModeChange, onNavigate, onSwitchSpace, onSearch, onLogout }: V2HeaderProps) {
   const initial = Array.from(actorName.trim())[0] ?? '·';
   return <header className="v2-header">
     <div className="v2-header-top">
@@ -102,7 +101,7 @@ export function V2Header({ actorName, workspaceName, admin, isOps, page, primary
       </nav>
       <div className="v2-actions">
         <button type="button" className="v2-search" onClick={onSearch} aria-label="搜索页面" title="搜索页面（Ctrl+K）"><Icon name="search" size={16} /><span>搜索</span><kbd>Ctrl K</kbd></button>
-        <button type="button" className={`v2-icon-button ${page === 'notifications' ? 'active' : ''}`} onClick={onNotifications} aria-label={unread ? `通知，${unread} 条未读` : '通知'} title="通知"><Icon name="bell" size={18} />{unread > 0 && <span className="v2-badge">{unread > 99 ? '99+' : unread}</span>}</button>
+        {notificationControl}
         <DesignSwitch mode={mode} onChange={onModeChange} />
         <div className="v2-user">
           <span className="v2-avatar" aria-hidden="true">{initial}</span>

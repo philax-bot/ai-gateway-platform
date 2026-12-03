@@ -336,6 +336,12 @@ export async function workflowAction(tx:WorkspaceTransaction,actor:Member,type:s
     case 'notification.read':{
       const n=pick(s.notifications,p.id,'notification');if(n.recipientId!==actor.id)throw new ForbiddenException();n.readAt=now();return n;
     }
+    case 'notification.read_all':{
+      const unread=s.notifications.filter(notice=>notice.recipientId===actor.id&&!notice.readAt);
+      const readAt=now();
+      for(const notice of unread)notice.readAt=readAt;
+      return {count:unread.length};
+    }
     case 'periodic.run':operator(actor);return runPeriodic(tx);
     default:throw new BadRequestException('unknown workflow command');
   }

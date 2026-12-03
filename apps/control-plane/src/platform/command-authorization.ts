@@ -101,6 +101,7 @@ export function authorizeCommand(state:WorkspaceState,actor:Member,command:Platf
     case 'notification.read':{
       if(pick(state.notifications,p.id,'notification').recipientId!==actor.id)throw new ForbiddenException('notification is outside actor scope');return;
     }
+    case 'notification.read_all':return;
     default:throw new BadRequestException('unknown command');
   }
 }

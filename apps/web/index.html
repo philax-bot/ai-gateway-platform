@@ -7,7 +7,7 @@
     <script>
       (function () {
         var known = ['azure', 'beacon', 'sidebar', 'next', 'classic'];
-        var mode = 'sidebar';
+        var mode = 'beacon';
         try {
           var requested = new URLSearchParams(window.location.search).get('ui');
           if (known.indexOf(requested) >= 0) mode = requested;

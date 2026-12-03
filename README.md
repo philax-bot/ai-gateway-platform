@@ -26,7 +26,7 @@ Signal Atlas Web -> gateway-sim -> control-plane authorize
 
 ## 当前能力
 
-- React + Vite + TypeScript；提供 `beacon` / `azure` / `sidebar` / `next` / `classic` 五种可切换界面，默认 `sidebar`，当前审核目标为 Beacon。登录页和界面右上角一键切换并记住选择，`?ui=<界面标识>` 可临时预览。共享组件及反模式以 [组件选型与样式契约](docs/product/ui-component-contract-v1.md) 为准，业务规则与数据口径共用同一后端。
+- React + Vite + TypeScript；提供 `beacon` / `azure` / `sidebar` / `next` / `classic` 五种可切换界面，首次访问默认使用信标（`beacon`）。登录页和界面右上角一键切换并记住选择，`?ui=<界面标识>` 可临时预览。共享组件及反模式以 [组件选型与样式契约](docs/product/ui-component-contract-v1.md) 为准，业务规则与数据口径共用同一后端。
 - NestJS + Fastify 控制面，支持内存演示和 PostgreSQL 持久化。
 - 个人、项目成员与应用额度各自独立，不相互补扣。项目总预算与成员分配分开记账，分配保留原批次期限。
 - 授权与结算幂等，并发重复授权只产生一个预占；重复结算只生成一条日志和一次资金变化。

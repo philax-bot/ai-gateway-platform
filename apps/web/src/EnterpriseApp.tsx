@@ -2,7 +2,7 @@ import {memberIdentity,memberLabel} from './person-identity';
 import {hasPermission,hasOperationsAccess} from '@ai-gateway/contracts';
 import {operationsPages,operationsLanding} from './operations-access';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import type { EntitlementMigrationPreview, OrganizationChangeImpact, PlatformCommand, PlatformSnapshot,RetentionCounts,RetentionReport } from '@ai-gateway/contracts';
+import type { EntitlementMigrationPreview, Notification, OrganizationChangeImpact, PlatformCommand, PlatformSnapshot,RetentionCounts,RetentionReport } from '@ai-gateway/contracts';
 import { api, ApiError, executeCommand, loadWorkspace, previewCommand, type Preview } from './client';
 import {ChangeSummary, date, Modal, money, Status, Table, type Editor } from './components';
 import { PasswordInput } from './password-field';
@@ -20,21 +20,20 @@ import {approvalFormContext} from './approval-presentation';
 import { AlertWatcher } from './AlertWatcher';
 import { KeyDetails } from './KeyManager';
 import {PersonalHeader} from './PersonalHeader';
+import {NotificationBell} from './NotificationBell';
+import {NotificationDetails} from './NotificationDetails';
 import type {OnlineModelRequest} from './Online';
 import { OrganizationImpact } from './OrganizationImpact';
 import {RetentionCountsView,retentionTotal} from './RetentionSettings';
 
 const labels:Record<string,string>={available:'可用模型',overview:'运营工作台',usage:'用量驾驶舱',leaderboard:'排行榜',
-  'cockpit-light':'浅色驾驶舱','cockpit-tech':'深蓝驾驶舱','cockpit-beacon':'大屏驾驶舱',providers:'供应商',models:'模型服务',pools:'模型池',capacity:'容量与保护',catalog:'模型登记',members:'组织与成员',onboarding:'为人员开通',plans:'开通方案',projects:'项目',applications:'应用',keys:'密钥与接入',approvals:'申请与审批',calls:'调用记录',reviews:'费用核对',monitoring:'运行监控',safety:'安全围栏',settings:'企业设置',home:'开始使用',quota:'我的额度',online:'在线使用',multimodal:'多模态工作台','media-tasks':'视频任务中心',agent:'在线 Agent',notifications:'通知'};
+  providers:'供应商',models:'模型服务',pools:'模型池',capacity:'容量与保护',catalog:'模型登记',members:'组织与成员',onboarding:'为人员开通',plans:'开通方案',projects:'项目',applications:'应用',keys:'密钥与接入',approvals:'申请与审批',calls:'调用记录',reviews:'费用核对',monitoring:'运行监控',safety:'安全围栏',settings:'企业设置',home:'开始使用',quota:'我的额度',online:'在线使用',multimodal:'多模态工作台','media-tasks':'视频任务中心',agent:'在线 Agent',notifications:'通知'};
 /* One line per page: what this page is for and what the numbers mean. Shown under
    the page title so an operator does not have to read the panel text to orient. */
 const ledes:Record<string,string>={
   overview:'需要你处理的事项、下一步建议，以及当前运营口径下的关键数字。',
   usage:'谁在用、用在哪、花了多少。按已结束调用统计；排名只含已识别身份，未知用量与待核对费用单列。',
   leaderboard:'人员 / 项目 / 应用 / 组织的完整排名与逐行额度入口。默认本月至今，按已确认费用排序。',
-  'cockpit-light':'三版驾驶舱并列演示之一：暖白列表版，排名用表格，模型与组织在右侧并列。',
-  'cockpit-tech':'三版驾驶舱并列演示之二：深蓝底 + 青色霓虹，切角指标卡与发光排名条，适合大屏投放。',
-  'cockpit-beacon':'三版驾驶舱并列演示之三：信标大屏版，深墨主数值带只出现一次，2×3 面板承载分布与趋势。',
   catalog:'查看已登记模型的来源、配置价格和开放范围，按需进入原配置流程。',
   providers:'从内置模板或自定义供应商接入服务，并在模型服务页验证连接。',
   models:'接入上游服务，管理模型映射、价格与连接验证。通过验证并确认价格后，在模型池中开放使用。',
@@ -248,7 +247,19 @@ export function EnterpriseApp(){
   const modelEntries:NavEntry[]=modelManagement.map(id=>({id,label:labels[id]}));
   const pinnedPage=isOps?operationsLanding(d.actor):'home';
   const paletteItems:PaletteItem[]=[...navigation.map(id=>({id,label:navLabel(id),group:isOps?'运营空间':'个人空间',icon:navIcon(id)})),...modelManagement.map(id=>({id,label:labels[id],group:'模型管理',icon:navIcon(id)})),...secondary.map(id=>({id,label:labels[id],group:secondaryLabel,icon:navIcon(id)})),{id:'notifications',label:labels.notifications,group:'工具',icon:'bell'}];
-  const unread=d.notifications.filter(n=>!n.readAt).length;
+  const onNotificationPage=page==='notifications';
+  const notificationClass=!isOps?'personal-tool':v4Shell?'v4-icon-button':desk?'v2-icon-button':'ghost notification-bell-classic';
+  const badgeClass=!isOps?'personal-unread':v4Shell?'v4-badge':desk?'v2-badge':'notification-bell-count';
+  function openNotification(notice:Notification){
+    setDetail({title:notice.title,content:current=><NotificationDetails notice={current.notifications.find(item=>item.id===notice.id)??notice} data={current} onNavigate={(destination,id)=>{
+      setDetail(null);
+      if(destination==='monitoring'&&!isOps)switchSpace(true);
+      if(isOps&&(destination==='quota'||!availablePages.primary.includes(destination)&&destination!=='monitoring'))switchSpace(false);
+      navigate(destination,id);
+    }}/>});
+  }
+  const notificationControl=<NotificationBell notices={d.notifications} buttonClass={`${notificationClass}${onNotificationPage?' active':''}`} badgeClass={badgeClass}
+    current={onNotificationPage} onViewAll={()=>navigate('notifications')} onOpen={openNotification} refresh={refresh}/>;
   /* Left-menu attention badges: only counts the current actor can act on. */
   const pendingApprovals=d.approvals.filter(a=>a.status==='pending'&&responsible(d,a)).length;
   const stalledApprovals=d.approvals.filter(a=>['failed','approved'].includes(a.status)&&responsible(d,a)).length;
@@ -274,33 +285,33 @@ export function EnterpriseApp(){
   };
   const changeUiMode=(value:UiDesign)=>{setPaletteOpen(false);setMenuOpen(false);setUiMode(value);};
   const today=new Date(),dateLabel=`${today.getFullYear()}.${String(today.getMonth()+1).padStart(2,'0')}.${String(today.getDate()).padStart(2,'0')} · ${today.toLocaleDateString('zh-CN',{weekday:'short'})}`;
-  const selfRefreshing=['available','calls','reviews','monitoring','safety','usage','leaderboard','cockpit-light','cockpit-tech','cockpit-beacon'].includes(page);
+  const selfRefreshing=['available','calls','reviews','monitoring','safety','usage','leaderboard'].includes(page);
   const mountedTabs=isOps&&!desk?[{page,targetId}]:openTabs.some(tab=>tab.page===page)?openTabs:[...openTabs,{page,targetId}];
   const confirmationTitle=pending?.command.type==='approval.decide'?(pending.command.payload.decision==='approve'?'核对批准与生效影响':'核对驳回结果'):pending?.command.type==='approval.submit'?'核对本次申请':pending?.command.type==='retention.run'?'核对本次清理范围':pending?.command.type==='settings.retention'?'核对保留策略':pending?.command.type==='settings.update'?'核对企业设置':pending?.command.type==='distribution.execute'?String(pending.preview.impact.title):pending?.command.type==='keys.status'?`核对批量${pending.command.payload.status==='revoked'?'吊销':'停用'}名单`:pending?actions[pending.command.type]??'确认本次操作':'';
   const confirmationLabel=pending?.command.type==='approval.close'?'确认关闭申请':pending?.command.type==='approval.submit'?'确认提交申请':pending?.command.type==='approval.decide'?(pending.command.payload.decision==='approve'?'批准并生效':'确认驳回'):pending?.command.type==='retention.run'?`确认清理 ${retentionTotal((pending.preview.impact.retention as RetentionReport).eligible)} 条`:pending?.command.type==='settings.retention'?'确认保存策略':pending?.command.type==='settings.update'?'确认保存设置':pending?.command.type==='keys.status'?`确认${pending.command.payload.status==='revoked'?'吊销':'停用'} ${Number(pending.preview.impact.changedCount)} 把`:pending?.command.type==='save.organization'?Number(pending.preview.impact.totalAmount)>0?'确认调整并发放':'确认调整':'确认执行';
   return <><ReviewBanner/><div className={`shell ${next?'shell-next':''} ${sidebar?'shell-sidebar':''} ${!isOps?'shell-personal':''}`}>
-    {!isOps?<PersonalHeader actorName={d.actor.name} workspaceName={d.settings.name} admin={admin} page={page} unread={unread} primary={primaryEntries} secondary={secondaryEntries} mode={uiMode} onModeChange={changeUiMode} onNavigate={navigate} onOperations={()=>switchSpace(true)} onLogout={logout} onSearch={()=>setPaletteOpen(true)}/>:v4Shell?<>
-      <V4TopBar actorName={d.actor.name} admin={admin} isOps={isOps} notificationsActive={page==='notifications'} unread={unread} mode={uiMode} onModeChange={changeUiMode} onNavigateHome={()=>navigate(isOps?operationsLanding(d.actor):'home')} onSwitchSpace={switchSpace} onSearch={()=>setPaletteOpen(true)} onNotifications={()=>navigate('notifications')} onLogout={logout} menuOpen={menuOpen} onMenu={()=>setMenuOpen(true)} menuButtonRef={menuButtonRef} covered={narrow&&menuOpen}/>
+    {!isOps?<PersonalHeader actorName={d.actor.name} workspaceName={d.settings.name} admin={admin} page={page} notificationControl={notificationControl} primary={primaryEntries} secondary={secondaryEntries} mode={uiMode} onModeChange={changeUiMode} onNavigate={navigate} onOperations={()=>switchSpace(true)} onLogout={logout} onSearch={()=>setPaletteOpen(true)}/>:v4Shell?<>
+      <V4TopBar actorName={d.actor.name} admin={admin} isOps={isOps} notificationControl={notificationControl} mode={uiMode} onModeChange={changeUiMode} onNavigateHome={()=>navigate(isOps?operationsLanding(d.actor):'home')} onSwitchSpace={switchSpace} onSearch={()=>setPaletteOpen(true)} onLogout={logout} menuOpen={menuOpen} onMenu={()=>setMenuOpen(true)} menuButtonRef={menuButtonRef} covered={narrow&&menuOpen}/>
       <V4Sidebar workspaceName={d.settings.name} isOps={isOps} page={page} primary={primaryEntries} modelManagement={modelEntries} secondary={secondaryEntries} secondaryLabel={secondaryLabel} badges={navBadges} mode={uiMode} onModeChange={changeUiMode} onNavigate={navigate} open={menuOpen} onClose={closeMenu} drawer={narrow}/>
     </>
     :sidebar?<>
-      <V3PlatformBar actorName={d.actor.name} admin={admin} isOps={isOps} page={page} unread={unread} mode={uiMode} onModeChange={changeUiMode} onNavigate={navigate} onSwitchSpace={switchSpace} onSearch={()=>setPaletteOpen(true)} onNotifications={()=>navigate('notifications')} onLogout={logout} menuOpen={menuOpen} onMenu={()=>setMenuOpen(true)} menuButtonRef={menuButtonRef} covered={narrow&&menuOpen}/>
+      <V3PlatformBar actorName={d.actor.name} admin={admin} isOps={isOps} notificationControl={notificationControl} mode={uiMode} onModeChange={changeUiMode} onNavigate={navigate} onSwitchSpace={switchSpace} onSearch={()=>setPaletteOpen(true)} onLogout={logout} menuOpen={menuOpen} onMenu={()=>setMenuOpen(true)} menuButtonRef={menuButtonRef} covered={narrow&&menuOpen}/>
       <V3Sidebar workspaceName={d.settings.name} isOps={isOps} page={page} primary={primaryEntries} modelManagement={modelEntries} secondary={secondaryEntries} secondaryLabel={secondaryLabel} mode={uiMode} onModeChange={changeUiMode} onNavigate={navigate} open={menuOpen} onClose={closeMenu} drawer={narrow}/>
     </>
-    :next?<V2Header actorName={d.actor.name} workspaceName={d.settings.name} admin={admin} isOps={isOps} page={page} primary={navigation} modelManagement={modelManagement} secondary={secondary} secondaryLabel={secondaryLabel} labels={labels} unread={unread} mode={uiMode} onModeChange={changeUiMode} onNavigate={navigate} onSwitchSpace={switchSpace} onSearch={()=>setPaletteOpen(true)} onNotifications={()=>navigate('notifications')} onLogout={logout}/>
+    :next?<V2Header actorName={d.actor.name} workspaceName={d.settings.name} admin={admin} isOps={isOps} page={page} primary={navigation} modelManagement={modelManagement} secondary={secondary} secondaryLabel={secondaryLabel} labels={labels} notificationControl={notificationControl} mode={uiMode} onModeChange={changeUiMode} onNavigate={navigate} onSwitchSpace={switchSpace} onSearch={()=>setPaletteOpen(true)} onLogout={logout}/>
     :<aside className="rail"><div className="brand"><div className="mark">T</div><div><b>Signal Atlas</b><span>企业 AI 资源运营</span></div></div>
     {admin&&<div className="mode-switch"><button className={isOps?'selected':''} onClick={()=>switchSpace(true)}>运营空间</button><button className={!isOps?'selected':''} onClick={()=>switchSpace(false)}>个人空间</button></div>}
     <nav aria-label="主导航">{navigation.map(navItem)}{modelManagement.length>0&&<details className="nav-group" open><summary>模型管理</summary><div>{modelManagement.map(navItem)}</div></details>}<details className="nav-group" key={isOps?'ops':'personal'} open={secondary.includes(page)||undefined}><summary>{isOps?'配置与排查':'工具与协作'}</summary><div>{secondary.map(navItem)}</div></details></nav>
   </aside>}
     <main className="main" inert={docked&&menuOpen?true:undefined}>
       {isOps&&(v4Shell?<V4PageTabs tabs={openTabs} page={page} labelFor={navLabel} pinnedPage={pinnedPage} onActivate={activateTab} onClose={closeTab}/>:sidebar&&<V3TabBar tabs={openTabs} page={page} labelFor={navLabel} pinnedPage={pinnedPage} onActivate={activateTab} onClose={closeTab}/>)}
-      {isOps&&!desk&&<div className="top"><span>{d.settings.name} / 运营空间</span><div className="inline-actions"><DesignSwitch mode={uiMode} onChange={changeUiMode}/><button onClick={()=>navigate('notifications')}>通知 {unread||''}</button><span>{d.actor.name}</span><button onClick={logout}>退出登录</button></div></div>}
+      {isOps&&!desk&&<div className="top"><span>{d.settings.name} / 运营空间</span><div className="inline-actions"><DesignSwitch mode={uiMode} onChange={changeUiMode}/>{notificationControl}<span>{d.actor.name}</span><button onClick={logout}>退出登录</button></div></div>}
       <div className={`page ${next?'v2-page':''}`}>
         {next&&<div className="v2-scope" aria-hidden="true"><span>{isOps?'运营空间':'个人空间'}</span><span className="v2-scope-sep">/</span><b>{labels[page]}</b><span className="v2-scope-date">{dateLabel}</span></div>}
         {v4Shell&&<div className="page-context" aria-hidden="true"><span>{spaceLabel}</span><span className="page-context-date">{dateLabel}</span></div>}
         {showWorkflowTask?<section className="heading"><div><span className="eyebrow">模型管理 / {navLabel(page)}</span><h1>{workflowTask.editor.title}</h1></div></section>:<section className="heading"><div><span className="eyebrow">{isOps?'OPERATIONS':'PERSONAL WORKSPACE'}</span><h1>{navLabel(page)}</h1>{v4Shell&&ledes[page]&&<p className="page-lede">{ledes[page]}</p>}</div>{!selfRefreshing&&<button className="ghost" onClick={()=>void refresh()}>刷新数据</button>}</section>}{message&&!showWorkflowTask&&<div ref={messageRef} className="notice" role="status">{message}{messageAction&&<button className="link-button" onClick={()=>navigate(messageAction.page)}>{messageAction.label}</button>}</div>}
         {page!=='monitoring'&&d.callDataQuality==='collection_failed'&&<div className="notice warning" role="alert">调用统计暂不可用，费用待核对数量未知。{isOps?<button className="link-button" onClick={()=>navigate('monitoring')}>检查监控采集 →</button>:'请联系企业运营检查采集。'}</div>}
-        {mountedTabs.map(tab=><div key={tab.page} data-page={tab.page} hidden={tab.page!==page||showWorkflowTask} className={desk?'v2-page-enter':''}><WorkspacePages data={d} page={tab.page} targetId={tab.targetId} active={tab.page===page} isOps={isOps} edit={edit} purposeId={purposeId} setPurpose={setPurposeId} setPage={navigate} onlineModelRequest={onlineModelRequest} onUseModel={(purposeId,modelId)=>{setPurposeId(purposeId);setOnlineModelRequest({purposeId,modelId,requestId:crypto.randomUUID()});navigate((d.definitions.find(model=>model.modelId===modelId)?.kind??'chat')==='chat'?'online':'multimodal');}} run={run} refresh={refresh} action={action} detail={(title,content)=>setDetail({title,content})}/></div>)}
+        {mountedTabs.map(tab=><div key={tab.page} data-page={tab.page} hidden={tab.page!==page||showWorkflowTask} className={desk?'v2-page-enter':''}><WorkspacePages data={d} page={tab.page} targetId={tab.targetId} active={tab.page===page} isOps={isOps} edit={edit} purposeId={purposeId} setPurpose={setPurposeId} setPage={navigate} onOpenNotification={openNotification} onlineModelRequest={onlineModelRequest} onUseModel={(purposeId,modelId)=>{setPurposeId(purposeId);setOnlineModelRequest({purposeId,modelId,requestId:crypto.randomUUID()});navigate((d.definitions.find(model=>model.modelId===modelId)?.kind??'chat')==='chat'?'online':'multimodal');}} run={run} refresh={refresh} action={action} detail={(title,content)=>setDetail({title,content})}/></div>)}
         {workflowTask&&<div hidden={!showWorkflowTask}><EditorFlow editor={workflowTask.editor} data={d} run={run} refresh={refresh} onClose={closeWorkflowTask} onServiceVerification={serviceVerification} inPage/></div>}
       </div>
     </main>

@@ -1,17 +1,17 @@
-import {useEffect,useRef,useState} from 'react';
+import {useEffect,useRef,useState,type ReactNode} from 'react';
 import {Modal} from './components';
 import {DesignSwitch,Icon,navIcon} from './v2';
 import type {NavEntry} from './v3';
 import type {UiDesign} from './ui-mode';
 
 interface Props {
-  actorName:string;workspaceName:string;admin:boolean;page:string;unread:number;
+  actorName:string;workspaceName:string;admin:boolean;page:string;notificationControl:ReactNode;
   primary:NavEntry[];secondary:NavEntry[];mode:UiDesign;
   onModeChange:(mode:UiDesign)=>void;onNavigate:(page:string)=>void;
   onOperations:()=>void;onLogout:()=>void;onSearch:()=>void;
 }
 
-export function PersonalHeader({actorName,workspaceName,admin,page,unread,primary,secondary,mode,onModeChange,onNavigate,onOperations,onLogout,onSearch}:Props){
+export function PersonalHeader({actorName,workspaceName,admin,page,notificationControl,primary,secondary,mode,onModeChange,onNavigate,onOperations,onLogout,onSearch}:Props){
   const [menu,setMenu]=useState(false),moreRef=useRef<HTMLDetailsElement>(null);
   useEffect(()=>{
     const outside=(event:PointerEvent)=>{const more=moreRef.current;if(more&&!more.contains(event.target as Node))more.open=false;};
@@ -29,7 +29,7 @@ export function PersonalHeader({actorName,workspaceName,admin,page,unread,primar
         <div className="personal-tools">
           {admin&&<button type="button" className="ghost personal-space" onClick={onOperations}>运营空间</button>}
           <button type="button" className="personal-tool personal-search" onClick={onSearch} aria-label="搜索页面" title="搜索页面（Ctrl+K）"><Icon name="search"/></button>
-          <button type="button" className="personal-tool" aria-current={page==='notifications'?'page':undefined} onClick={()=>go('notifications')} aria-label={unread?`通知，${unread} 条未读`:'通知'} title="通知"><Icon name="bell"/>{unread>0&&<span className="personal-unread" aria-hidden="true">{unread>99?'99+':unread}</span>}</button>
+          {notificationControl}
           <DesignSwitch mode={mode} onChange={onModeChange} className="personal-design"/>
           <span className="personal-user" title={actorName}>{actorName}</span>
           <button type="button" className="personal-tool" onClick={onLogout} aria-label="退出登录" title="退出登录"><Icon name="logout"/></button>

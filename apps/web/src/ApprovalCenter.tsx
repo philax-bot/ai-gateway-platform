@@ -12,7 +12,7 @@ export function responsible(d:PlatformSnapshot,a:Approval & {responsibleIds?:str
 
 export function ApprovalCenter({data:d,edit,run,setPage,targetId}:{data:PlatformSnapshot;edit:Editors;run:RunCommand;setPage:(value:string,id?:string)=>void;targetId?:string|null}){
   const [section,setSection]=useState(()=>d.actor.roles.includes('operator')||d.approvals.some(a=>actionable(a)&&responsible(d,a))?'todo':'initiated'),[query,setQuery]=useState(''),[selected,setSelected]=useState<string|null>(null);
-  useEffect(()=>{if(targetId){setSelected(targetId);setSection('all');}},[targetId]);
+  useEffect(()=>{if(targetId){setSelected(targetId);setSection('all');setQuery('');}},[targetId]);
   const memberName=(id:string)=>memberLabel(d,id);
   const inSection=(a:Approval,value:string)=>value==='todo'?actionable(a)&&responsible(d,a):value==='initiated'?a.applicantId===d.actor.id:value==='processed'?!actionable(a):true;
   const rows=d.approvals.filter(a=>inSection(a,section)).filter(a=>!query.trim()||[a.id,approvalLabels[a.kind],memberName(a.applicantId),objectName(d,a)].some(value=>value?.toLowerCase().includes(query.trim().toLowerCase()))).slice().sort((a,b)=>Number(b.status==='failed')-Number(a.status==='failed')||b.createdAt.localeCompare(a.createdAt));
