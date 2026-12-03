@@ -63,7 +63,7 @@ PORT=4000
 
 构建后运行 `pnpm --filter @ai-gateway/gateway-sim start`。正式模式要求受控的模型准入路由，拒绝回退到演示模型和固定计费路径。每个网关实例需要独立持久目录；目录锁不是跨主机锁。`/health` 中正式模式显示 `dataPlane=controlled-proxy`，开发模式显示 `local-simulation`。outbox 有 queued 或 blocked 记录时 `status=degraded`；同时返回积压数量、最长积压年龄与重试次数。HTTP 200 表示健康接口可访问，应检查 JSON 的状态与 outbox，不能据此认定结算全部正常。
 
-Web 构建使用 `VITE_CONTROL_PLANE_URL`、`VITE_GATEWAY_URL` 提供浏览器可访问的公开根地址；环境变量只能包含公开地址。已有 HTTPS 同源入口、服务健康顺序、只读容器及持久日记卷，操作见 [容器与内网运行](CONTAINER-RUNBOOK.md)。模型服务需要鉴权时，控制面和网关提供同名 `UPSTREAM_*` 变量，在服务页面填写引用名；`ALLOW_UPSTREAM_VALIDATION` 与 `ALLOW_UPSTREAM_REQUESTS` 分别控制非本机验证和调用，需在获得对应授权后显式启用。本轮没有正式部署，也没有运行真实厂商模型或 Higress。
+Web 构建使用 `VITE_CONTROL_PLANE_URL`、`VITE_GATEWAY_URL` 提供浏览器可访问的公开根地址；环境变量只能包含公开地址。已有 HTTPS 同源入口、服务健康顺序、只读容器及持久日记卷，操作见 [容器与内网运行](CONTAINER-RUNBOOK.md)。模型服务需要鉴权时，控制面和网关提供同名 `UPSTREAM_*` 变量，在服务页面填写引用名；`ALLOW_UPSTREAM_VALIDATION` 与 `ALLOW_UPSTREAM_REQUESTS` 分别控制非本机验证和调用。容器部署默认启用，需限制外呼时可分别设为 `false`。本轮没有正式部署，也没有运行真实厂商模型或 Higress。
 
 ### 数据面对外接口
 

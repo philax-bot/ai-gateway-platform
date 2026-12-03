@@ -14,7 +14,7 @@
 | `HTTPS_PORT` / `BIND_ADDRESS` | 宿主发布端口与地址；默认 `8443` / `127.0.0.1`。内网开放时明确填写对应网卡地址，与域名/入口转发相匹配 |
 | `DATABASE_URL` / `DATABASE_SCHEMA` | 容器可达的数据库地址和已建好的专用 schema；容器内的 `127.0.0.1` 不代表宿主或外部数据库 |
 | `SERVICE_TOKEN` / `BOOTSTRAP_TOKEN` | 两个不同、随机、至少 32 字符的口令，不接受示例占位符 |
-| `ALLOW_UPSTREAM_VALIDATION` / `ALLOW_UPSTREAM_REQUESTS` | 均默认 `false`；获得指定模型服务连接与调用授权后，分别显式启用控制面验证和网关调用 |
+| `ALLOW_UPSTREAM_VALIDATION` / `ALLOW_UPSTREAM_REQUESTS` | 分别控制外部模型的控制面验证和网关调用，容器部署默认均为 `true`。隔离环境可按需显式设为 `false` |
 | `UPSTREAM_ENV_FILE` | 可选的私有凭据文件绝对路径；默认查找 `deploy/upstreams.env`，参照对应 example 填写 `UPSTREAM_*` 值，模型服务填写相同的凭据引用名 |
 | `ATLAS_CONTROL_ENV_FILE` | 可选的控制面专用凭据文件。默认查找 `deploy/.env.control-plane`。使用托管凭据或服务内密钥时，在该私有文件配置 `PLATFORM_CREDENTIAL_ENCRYPTION_KEY`，值为 32 字节随机数的标准 Base64 编码。升级时沿用原值 |
 | `TLS_DIRECTORY` | 绝对宿主目录，内含 `fullchain.pem` 和 `privkey.pem`，Nginx UID 101 可读；使用域名匹配、受客户端信任的证书 |
