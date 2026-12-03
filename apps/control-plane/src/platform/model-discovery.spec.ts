@@ -29,7 +29,7 @@ describe('model discovery metadata and authorized projection',()=>{
     expect(cleared.vendor).toBeUndefined();expect(cleared.capabilities).toEqual([]);expect(cleared.maxOutputTokens).toBeUndefined();
     const state=await repository.read();
     expect(state.definitions.find(d=>d.id===created.id)?.contextTokens).toBe(32768);
-    expect(state.settings.limits.maxOutputTokens).toBe(4096);
+    expect(state.settings.limits.maxOutputTokens).toBe(80_000);
     expect(state.audit.some(a=>a.action==='save.definition')).toBe(true);
   });
   it('rejects invalid metadata without mutation and denies non-operator writes',async()=>{

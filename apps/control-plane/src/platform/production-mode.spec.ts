@@ -9,6 +9,7 @@ describe('production starts without demonstration subjects, money or credentials
     vi.stubEnv('PLATFORM_MODE','production');vi.stubEnv('BOOTSTRAP_TOKEN','production-install-test-token-only-00001');
     const store=new DemoStore(),repo=new WorkspaceRepository(store),auth=new AuthService(repo);
     expect(store.credentials.size).toBe(0);expect(store.quotaBatches.size).toBe(0);expect((await repo.read()).members).toEqual([]);
+    expect((await repo.read()).settings.limits.maxOutputTokens).toBe(80_000);
     expect(await auth.bootstrapStatus()).toMatchObject({required:true,tokenRequired:true});
     const input={name:'安装管理员',directoryId:'install-admin',password:'local-install-test-password'};
     await expect(auth.setup(input,'127.0.0.1')).rejects.toThrow();expect((await repo.read()).members).toEqual([]);

@@ -169,8 +169,9 @@ describe('trusted admission and immutable billing',()=>{
     expect(capped.requestLimits).toBeUndefined();
   });
   it('keeps a large explicit generation cap while reserving the independent model estimate, including on replay',async()=>{
-    const {store,state,request}=configured();state.settings.limits={mode:'none'};
+    const {store,state,request}=configured();
     Object.assign(state.definitions[0],{contextTokens:1000000,estimatedOutputTokens:4096});
+    expect((await store.authorize(request({maxOutputTokens:80_001}))).requestLimits).toMatchObject({allowedOutputTokens:80_000,limitSources:expect.arrayContaining([{source:'enterprise',maxOutputTokens:80_000}])});
     const input=request({maxOutputTokens:80000}),first=await store.authorize(input);
     expect(first.admission!.route!.maxOutputTokens).toBe(80000);
     expect(first.admission!.estimate!.outputTokens).toBe(4096);
@@ -181,7 +182,7 @@ describe('trusted admission and immutable billing',()=>{
     expect(small.admission!.estimate!.outputTokens).toBe(128);
     const nearContext=await store.authorize(request({maxOutputTokens:undefined,estimatedInputTokens:999900}));
     expect(nearContext.admission!.estimate!.outputTokens).toBe(100);
-    expect(nearContext.admission!.route).not.toHaveProperty('maxOutputTokens');
+    expect(nearContext.admission!.route!.maxOutputTokens).toBe(100);
   });
   it('supplements complete usage from the original batch exactly once and keeps unknown usage pending',async()=>{
     const {store,state,batch,request}=configured();state.definitions[0].estimatedOutputTokens=10;
@@ -241,7 +242,8 @@ describe('trusted admission and immutable billing',()=>{
     const allowed=await store.authorize(request());expect(allowed.decision).toBe('allow');expect(allowed.reservation!.reservedAmount).toBe(0);
   });
   it('checks current price pin and context/output bounds before reserving money',async()=>{
-    const {store,batch,request}=configured();
+    const {store,state,batch,request}=configured();
+    state.settings.limits={mode:'custom',maxOutputTokens:4096};
     expect((await store.authorize(request({expectedPriceVersion:'outdated'}))).reasonCode).toBe('policy_stale');
     expect((await store.authorize(request({maxOutputTokens:5000}))).reasonCode).toBe('request_limit_exceeded');
     expect((await store.authorize(request({estimatedInputTokens:32768}))).reasonCode).toBe('request_limit_exceeded');expect(batch.availableAmount).toBe(10);

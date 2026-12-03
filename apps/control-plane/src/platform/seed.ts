@@ -1,10 +1,12 @@
 import type { WorkspaceState } from '@ai-gateway/contracts';
 import {runtimeMode} from '@ai-gateway/contracts';
 
+const DEFAULT_MAX_OUTPUT_TOKENS=80_000;
+
 export function initialWorkspace(): WorkspaceState {
   if(runtimeMode(process.env)==='production')return {
     version:1,tenantId:'org-demo',revision:0,organizations:[{id:'org-demo',name:'企业工作空间',parentId:null,active:true}],members:[],definitions:[],services:[],pools:[],plans:[],entitlements:[],rules:[],projects:[],applications:[],approvals:[],keys:[],distributions:[],notifications:[],audit:[],sessions:[],operations:{},
-    settings:{name:'Signal Atlas',timezone:'Asia/Shanghai',personalDefaultPoolId:null,projectDefaultPoolId:null,limits:{mode:'custom',rpm:60,concurrency:5,maxOutputTokens:4096},retentionDays:90},
+    settings:{name:'Signal Atlas',timezone:'Asia/Shanghai',personalDefaultPoolId:null,projectDefaultPoolId:null,limits:{mode:'custom',rpm:60,concurrency:5,maxOutputTokens:DEFAULT_MAX_OUTPUT_TOKENS},retentionDays:90},
   };
   return {
     version: 1, tenantId: 'org-demo', revision: 0,
@@ -20,6 +22,6 @@ export function initialWorkspace(): WorkspaceState {
       verification: 'unverified', verificationMessage: '尚未运行真实连接验证', verifiedAt: null, configVersion: 1, limits: { mode: 'inherit' }, sharedCapacityId: null }],
     pools: [{ id: 'pool-local-test', name: '本地测试模型池', entries: [{ definitionId: 'definition-test-model', serviceId: 'service-local-test', open: false }], limits: { mode: 'inherit' } }],
     plans: [], entitlements: [], rules: [], projects: [], applications: [], approvals: [], keys: [], distributions: [], notifications: [], audit: [], sessions: [], operations: {},
-    settings: { name: 'Signal Atlas', timezone: 'Asia/Shanghai', personalDefaultPoolId: 'pool-local-test', projectDefaultPoolId: 'pool-local-test', limits: { mode: 'custom', rpm: 60, concurrency: 5, maxOutputTokens: 4096 }, retentionDays: 90 },
+    settings: { name: 'Signal Atlas', timezone: 'Asia/Shanghai', personalDefaultPoolId: 'pool-local-test', projectDefaultPoolId: 'pool-local-test', limits: { mode: 'custom', rpm: 60, concurrency: 5, maxOutputTokens: DEFAULT_MAX_OUTPUT_TOKENS }, retentionDays: 90 },
   };
 }

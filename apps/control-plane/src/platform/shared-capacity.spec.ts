@@ -21,7 +21,7 @@ describe('explicit shared capacity limits',()=>{
 
   it('registers an identifier already in use without rebinding services or moving the group counters',async()=>{
     const {preview,result}=await register({identifier:'deepseek-official',name:'DeepSeek 官方',active:true,limits:{mode:'custom',rpm:100}});
-    expect(preview.impact.sharedCapacity).toMatchObject({identifier:'deepseek-official',name:'DeepSeek 官方',registered:false,active:true,serviceCount:1,before:'继承企业默认保护 · RPM 60 · 并发 5 · 单次输出 4096',after:'RPM 100'});
+    expect(preview.impact.sharedCapacity).toMatchObject({identifier:'deepseek-official',name:'DeepSeek 官方',registered:false,active:true,serviceCount:1,before:'继承企业默认保护 · RPM 60 · 并发 5 · 单次输出 80000',after:'RPM 100'});
     expect(result).toMatchObject({id:'deepseek-official',name:'DeepSeek 官方',limits:{mode:'custom',rpm:100},active:true});
     const {state,row}=await sharedRow('deepseek-official');
     expect(state.services[0].sharedCapacityId).toBe('deepseek-official');
@@ -39,7 +39,7 @@ describe('explicit shared capacity limits',()=>{
   it('stops a group by falling back to the enterprise default while keeping its references',async()=>{
     const created=(await register({identifier:'deepseek-official',name:'DeepSeek 官方',active:true,limits:{mode:'custom',rpm:100}})).result;
     const {preview,result}=await register({id:created.id,name:created.name,active:false,limits:{mode:'custom',rpm:100}});
-    expect(preview.impact.sharedCapacity).toMatchObject({registered:true,active:false,before:'RPM 100',after:'继承企业默认保护 · RPM 60 · 并发 5 · 单次输出 4096'});
+    expect(preview.impact.sharedCapacity).toMatchObject({registered:true,active:false,before:'RPM 100',after:'继承企业默认保护 · RPM 60 · 并发 5 · 单次输出 80000'});
     expect(String((preview.impact.sharedCapacity as Record<string,unknown>).appliesTo)).toContain('停用');
     expect(result).toMatchObject({id:'deepseek-official',active:false});
     const {state,row}=await sharedRow('deepseek-official');
