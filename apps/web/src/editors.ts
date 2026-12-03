@@ -207,8 +207,11 @@ export function makeEditors(d:PlatformSnapshot,run:RunCommand,open:(editor:Edito
       const suggestedQuote=referencePreset&&providerIds.includes(referencePreset.providerId)
         ?OFFICIAL_MODEL_REFERENCE_PRICES.find(quote=>quote.providerId===referencePreset.providerId&&quote.upstreamModel===referencePreset.upstreamModel):undefined;
       const references=referencePriceFields(providers,existing?.referencePrices??(suggestedQuote?[suggestedQuote]:[]),existing?.modelId??preset?.upstreamModel??'');
-      const occupied=!!preset&&d.definitions.some(definition=>definition.modelId===preset.upstreamModel);
-      const presetDescription=preset?`官方上游标识：${preset.upstreamModel}。核对平台对外标识和配置上下文后保存。${occupied?'默认对外标识已被使用，请填写其他标识。':''}`:undefined;
+      const presetModelId=preset?.upstreamModel??'';
+      const occupied=d.definitions.some(definition=>definition.modelId===presetModelId);
+      const qualifiedId=preset?`${preset.providerId}/${presetModelId}`:'';
+      const suggestedModelId=!occupied?presetModelId:qualifiedId.length<=120&&!d.definitions.some(definition=>definition.modelId===qualifiedId)?qualifiedId:'';
+      const presetDescription=preset?`官方上游标识：${preset.upstreamModel}。核对平台对外标识和配置上下文后保存。${occupied?(suggestedModelId?'该标识已被使用，已预填带供应商的对外标识。':'该标识已被使用，请填写一个可用的对外标识。'):''}${preset.contextTokens===undefined?'上下文使用平台初始值，登记前可按实际模型限制修改。':''}`:undefined;
       edit(existing?'编辑模型定义':'创建模型定义',[
         {key:'name',label:'显示名称',required:true},{key:'modelId',label:'对外模型标识',required:true},{key:'kind',label:'模型类型',type:'select',required:true,options:Object.entries(MODEL_KINDS).map(([id,name])=>option(id,name)),onChange:(kind,v)=>({providerIds:values(v.providerIds).filter(id=>providers.some(provider=>provider.id===id&&provider.kinds.some(item=>item===kind)))})},
         {key:'vendor',label:'厂商',help:'可选，面向用户展示；不从模型名称自动推断。'},
@@ -220,7 +223,7 @@ export function makeEditors(d:PlatformSnapshot,run:RunCommand,open:(editor:Edito
         {key:'estimatedOutputTokens',label:'预占费用的预计输出 Token',type:'number',step:'1',help:'仅用于事前费用与 TPM 预估，不限制模型生成。留空使用默认 16384；可按该模型历史用量调整。'},
         {key:'active',label:'状态',type:'select',options:yesNo},
         ...references.fields,
-      ],{...references.initial,kind:existing?.kind??preset?.kind??defaultKind,providerIds,name:existing?.name??preset?.name??'',modelId:existing?.modelId??(occupied?'':preset?.upstreamModel??''),vendor:existing?.vendor??defaultProvider?.name??'',contextTokens:String(existing?.contextTokens??preset?.contextTokens??32768),capabilities:existing?.capabilities??[],maxOutputTokens:existing?.maxOutputTokens===undefined?'':String(existing.maxOutputTokens),estimatedOutputTokens:existing?.estimatedOutputTokens===undefined?'':String(existing.estimatedOutputTokens),description:existing?.description??'',active:existing?.active===false?'no':'yes'},'save.definition',v=>({
+      ],{...references.initial,kind:existing?.kind??preset?.kind??defaultKind,providerIds,name:existing?.name??preset?.name??'',modelId:existing?.modelId??suggestedModelId,vendor:existing?.vendor??defaultProvider?.name??'',contextTokens:String(existing?.contextTokens??preset?.contextTokens??32768),capabilities:existing?.capabilities??[],maxOutputTokens:existing?.maxOutputTokens===undefined?'':String(existing.maxOutputTokens),estimatedOutputTokens:existing?.estimatedOutputTokens===undefined?'':String(existing.estimatedOutputTokens),description:existing?.description??'',active:existing?.active===false?'no':'yes'},'save.definition',v=>({
         id:existing?.id,...Object.fromEntries(Object.entries(v).filter(([key])=>!key.startsWith('reference:'))),referencePrices:references.read(v),
         ...(preset&&v.kind===preset.kind?{officialPresetId:officialModelPresetId(preset)}:{}),contextTokens:Number(v.contextTokens),maxOutputTokens:v.maxOutputTokens===''?null:Number(v.maxOutputTokens),estimatedOutputTokens:v.estimatedOutputTokens===''?null:Number(v.estimatedOutputTokens),active:v.active==='yes',
       }),presetDescription);

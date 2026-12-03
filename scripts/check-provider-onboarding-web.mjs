@@ -370,6 +370,33 @@ export async function checkProviderOnboarding({cp,gateway,model,web,seeded,cdp,e
   check(await value('身份验证方式')==='keep'&&await value('服务端环境变量名称')===null,'legacy services can retain the original reference without a variable name editor');
   await field('服务名称',legacyName+'更新');await save('保存模型服务');await title('验证模型服务连接');await click('退出接入','dialog');await closed();
   check((await state()).services.find(item=>item.name===legacyName+'更新')?.credentialRef==='UPSTREAM_BROWSER_LEGACY','saving an unrelated change preserves the legacy credential reference');
+  for(const [directoryRow,presetRow,providerId,publicId] of [
+    ['api.deepseek.com','DeepSeek V4 Pro','deepseek','deepseek-v4-pro'],
+    ['qianfan.bj.baidubce.com','千帆 DeepSeek V4 Pro','baidu','baidu/deepseek-v4-pro'],
+  ]){
+    await nav('供应商');await click('详情 ›','page',directoryRow);
+    const row=`[...${presetSection}.querySelectorAll('tbody tr')].find(item=>item.querySelector('strong')?.textContent===${q(presetRow)})`;
+    await waitFor(`!!${row}`);
+    if(providerId==='baidu'){
+      await screenshot('domestic-model-presets-1440.png');
+      await setViewport(390,844);
+      check(await evaluate('document.documentElement.scrollWidth<=document.documentElement.clientWidth'),'domestic presets fit a narrow screen');
+      await evaluate(`${presetSection}.scrollIntoView({block:'center',behavior:'instant'})`);
+      await screenshot('domestic-model-presets-390.png');
+      await setViewport(1440,1000);
+    }
+    await clickModelAction(row,'按预设登记');await title('创建模型定义');
+    check(await value('对外模型标识')===publicId,`${providerId} suggests an available public model ID`);
+    await save();await closed();
+    check((await state()).definitions.some(item=>item.modelId===publicId&&item.officialPresetId===`${providerId}:deepseek-v4-pro`&&item.providerIds?.includes(providerId)),`${providerId} persists its own preset association for the shared upstream ID`);
+    await clickModelAction(row,'接入此模型');await title('接入模型服务');
+    check(await value('供应商')===providerId,`${providerId} opens its own service configuration`);
+    await field('服务名称','同名预设检查');await field('身份验证方式','none');
+    await click('选择模型','dialog');await configure();
+    check(await value('上游标识')==='deepseek-v4-pro',`${providerId} uses the official upstream ID`);
+    await click('取消','dialog');await closed();
+    await click('← 返回供应商');
+  }
   const logout=()=>evaluate(`(document.querySelector('button[aria-label="退出登录"]')??[...document.querySelectorAll('button')].find(el=>el.textContent==='退出登录')).click()`);
   const auditor={directoryId:'web-provider-auditor',name:'供应商只读验收',password:'Provider-audit-local-2026!',organizationId:'department-engineering',roles:['auditor']};
   check(await fixtureCommand('save.member',auditor),'the browser fixture has a read-only supplier account');

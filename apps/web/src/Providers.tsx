@@ -199,10 +199,10 @@ function ProviderModelPresets({provider,data,edit}:{provider:ModelProvider;data:
     <p className="secondary">登记后可编辑，再配置模型服务并验证连接。厂商新模型也可在「模型登记」中手动新增。</p>
     <Table headers={['模型 / 官方上游标识','参考上下文','登记状态','操作']} actions rows={presets.map(preset=>{
       const existing=data.definitions.find(definition=>definition.officialPresetId===officialModelPresetId(preset))
-        ??data.definitions.find(definition=>!definition.officialPresetId&&definition.modelId===preset.upstreamModel&&(definition.kind??'chat')===preset.kind);
+        ??data.definitions.find(definition=>definition.modelId===preset.upstreamModel&&(definition.kind??'chat')===preset.kind&&modelLinkedToProvider(data,definition,provider.id));
       return [
         <><strong>{preset.name}</strong><small className="cell-help">{preset.upstreamModel} · {MODEL_KINDS[preset.kind]}</small></>,
-        <>{preset.contextTokens.toLocaleString('zh-CN')} Token<small className="cell-help"><a href={preset.docsUrl} target="_blank" rel="noreferrer">官方资料</a></small></>,
+        <>{preset.contextTokens===undefined?'—':`${preset.contextTokens.toLocaleString('zh-CN')} Token`}<small className="cell-help"><a href={preset.docsUrl} target="_blank" rel="noreferrer">官方资料</a></small></>,
         existing?<>{existing.active?'已登记':'已登记 · 停用'}<small className="cell-help">{existing.modelId}</small></>:<span className="quiet-state">未登记</span>,
         existing?(()=>{const register:RowAction={label:'编辑登记',onClick:()=>edit.definition(existing),disabled:!writable,hint:writable?undefined:'只读'};const attachBlocked=!writable||!existing.active||!provider.active||!provider.kinds.includes(preset.kind)||!modelLinkedToProvider(data,existing,provider.id);const attach:RowAction={label:'接入此模型',onClick:()=>edit.service(undefined,existing.id,provider.id),disabled:attachBlocked,hint:!existing.active?'已停用':!provider.active?'供应商停用':!modelLinkedToProvider(data,existing,provider.id)?'已单独接入其他供应商':!writable?'只读':undefined};return <RowActions name={`${provider.name} ${existing.name??existing.id}`} primary={register} secondary={attach}/>;})():<RowActions name={`${provider.name} ${preset.name}`} primary={{label:'按预设登记',onClick:()=>edit.definition(undefined,preset),disabled:!writable,hint:writable?undefined:'只读'}}/>,
       ];
