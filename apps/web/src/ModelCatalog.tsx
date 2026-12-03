@@ -4,7 +4,7 @@ import {MODEL_KINDS,METER_UNITS,modelCatalog,filterModelCatalog,catalogPriceRang
 import {Panel,Table,Status,useNarrow} from './components';
 import type {PageProps} from './WorkspacePages';
 import {ModelCapabilities,ModelFacts} from './model-facts';
-import {ReferencePriceDetails} from './model-reference-price';
+import {ReferencePriceDetails,referencePriceInYuan} from './model-reference-price';
 
 const stages:Record<CatalogStage,string>={disabled:'模型已停用',unconfigured:'未配置来源',source_unavailable:'来源未就绪',price_unknown:'价格未确认',ready_unopened:'已就绪，未开放',open:'模型池已开放'};
 const empty={query:'',serviceId:'',poolId:'',stage:'',active:'active'};
@@ -28,7 +28,7 @@ export function ModelCatalog({data,edit,setPage,refresh,detail}:Pick<PageProps,'
     <p className="secondary">单价单位：元 / 百万 Token，均为平台配置价格。实际调用按用途所属模型池选定来源并锁定价格，目录不会替你选择最低价来源。模型池开放不等于当前账号已获得权益或额度。</p></>:<p className="notice">当前职责不显示计价与上游成本资料。</p>}
     {!!d.referencePrices?.length&&<><h3>官方参考价</h3><Table headers={['供应商 / 上游模型','参考价格']} rows={d.referencePrices.map(quote=>[
       <>{providers.find(provider=>provider.id===quote.providerId)?.name??quote.providerId}<small className="cell-help">{quote.upstreamModel}</small></>,
-      <ReferencePriceDetails quote={quote}/>,
+      (()=>{const yuan=referencePriceInYuan(quote,data.settings.yuanPerDollar);return yuan?<ReferencePriceDetails quote={yuan}/>:<span>人民币参考价待维护</span>;})(),
     ])}/></>}
   </>);}
   return <>

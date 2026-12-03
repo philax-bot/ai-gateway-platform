@@ -243,7 +243,7 @@ export class PlatformService {
           const original=mapping?.originalPricing?.[target];
           const normalized=target==='baseline'?rates(mapping):rates(mapping?.meter?
             mapping.meter.costPrice==null?null:{meter:{...mapping.meter,price:mapping.meter.costPrice}}:mapping?.costPrice);
-          if(!original)return normalized;
+          if(!original||raw.priceCurrencies===undefined)return normalized;
           const native='price'in original.amounts?mapping?.meter&&{meter:{...mapping.meter,price:original.amounts.price}}:original.amounts;
           return `${rates(native,'USD')}（按 ${original.yuanPerDollar} 折合 ${normalized}）`;
         }

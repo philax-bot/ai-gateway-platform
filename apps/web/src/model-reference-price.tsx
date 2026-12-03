@@ -1,4 +1,4 @@
-import {REFERENCE_PRICE_CURRENCIES,REFERENCE_PRICE_UNITS,type ModelProvider,type ModelReferencePrice} from '@ai-gateway/contracts';
+import {OFFICIAL_MODEL_REFERENCE_PRICES,REFERENCE_PRICE_UNITS,type ModelProvider,type ModelReferencePrice} from '@ai-gateway/contracts';
 import {useState} from 'react';
 import type {FieldSpec,FormValues} from './components';
 import type {ServicePriceCurrency,ServicePriceTarget} from '@ai-gateway/contracts';
@@ -11,23 +11,38 @@ const tokenFields=[
 
 const referenceKey=(providerId:string,key:string)=>`reference:${providerId}:${key}`;
 
-export function referencePriceFields(providers:ModelProvider[],quotes:readonly ModelReferencePrice[],upstreamModel:string){
+export function referencePriceInYuan(quote:ModelReferencePrice,yuanPerDollar?:number|null):ModelReferencePrice|undefined{
+  if(quote.currency==='CNY')return quote;
+  const legacyDeepSeek=quote.providerId==='deepseek'&&quote.unit==='tokens'
+    &&quote.sourceUrl==='https://api-docs.deepseek.com/quick_start/pricing/'&&(
+      quote.upstreamModel==='deepseek-flash'&&quote.inputPrice===0.3&&quote.outputPrice===1.2&&quote.cachedInputPrice===0.006
+      ||quote.upstreamModel==='deepseek-v4-pro'&&quote.inputPrice===1.32&&quote.outputPrice===3.96&&quote.cachedInputPrice===0.044
+    );
+  if(legacyDeepSeek)return OFFICIAL_MODEL_REFERENCE_PRICES.find(item=>item.providerId===quote.providerId&&item.upstreamModel===quote.upstreamModel&&item.currency==='CNY');
+  if(!yuanPerDollar||!Number.isFinite(yuanPerDollar)||yuanPerDollar<=0)return undefined;
+  const convert=(amount:number)=>Math.round(amount*yuanPerDollar*1e6)/1e6;
+  return quote.unit==='tokens'
+    ?{...quote,currency:'CNY',inputPrice:convert(quote.inputPrice),outputPrice:convert(quote.outputPrice),cachedInputPrice:quote.cachedInputPrice===null?null:convert(quote.cachedInputPrice)}
+    :{...quote,currency:'CNY',price:convert(quote.price)};
+}
+
+export function referencePriceFields(providers:ModelProvider[],quotes:readonly ModelReferencePrice[],upstreamModel:string,yuanPerDollar?:number|null,keepUnconverted=false){
   const initial:FormValues={},fields:FieldSpec[]=[];
   for(const provider of providers){
     const key=(name:string)=>referenceKey(provider.id,name);
     const group=`官方参考价 · ${provider.name}`;
-    const quote=quotes.find(item=>item.providerId===provider.id);
-    const linked=(values:FormValues)=>!!quote||values.providerIds?.includes(provider.id);
+    const original=quotes.find(item=>item.providerId===provider.id);
+    const quote=original&&referencePriceInYuan(original,yuanPerDollar);
+    const linked=(values:FormValues)=>!!original||values.providerIds?.includes(provider.id);
     const enabled=(values:FormValues)=>linked(values)&&values[key('enabled')]==='yes';
     const tokens=(values:FormValues)=>enabled(values)&&values[key('unit')]==='tokens';
     const metered=(values:FormValues)=>enabled(values)&&values[key('unit')]!=='tokens';
     fields.push(
-      {key:key('enabled'),label:'维护官方参考价',group,type:'select',show:linked,options:[{value:'no',label:'暂不维护'},{value:'yes',label:'记录参考价'}]},
+      {key:key('enabled'),label:'维护官方参考价（人民币）',group,help:original&&!quote?'尚未配置结算汇率。可直接填写人民币参考价。':undefined,type:'select',show:linked,options:[{value:'no',label:'暂不维护'},{value:'yes',label:'记录参考价'}]},
       {key:key('upstreamModel'),label:'参考价对应的上游模型 ID',group,show:enabled,required:true},
-      {key:key('currency'),label:'参考价币种',group,type:'select',show:enabled,required:true,options:REFERENCE_PRICE_CURRENCIES.map(value=>({value,label:value==='CNY'?'人民币（CNY）':'美元（USD）'}))},
       {key:key('unit'),label:'参考价计价单位',group,type:'select',show:enabled,required:true,options:Object.entries(REFERENCE_PRICE_UNITS).map(([value,label])=>({value,label}))},
-      ...tokenFields.map(([name,label]):FieldSpec=>({key:key(name),label:`${label}参考价`,group,type:'number',show:tokens,required:name!=='cachedInputPrice'})),
-      {key:key('price'),label:'单位参考价',group,type:'number',show:metered,required:true},
+      ...tokenFields.map(([name,label]):FieldSpec=>({key:key(name),label:`${label}参考价（元）`,group,type:'number',show:tokens,required:name!=='cachedInputPrice'})),
+      {key:key('price'),label:'单位参考价（元）',group,type:'number',show:metered,required:true},
       {key:key('sourceUrl'),label:'官方价格来源',group,show:enabled,required:true,help:'填写官方 HTTPS 定价页面。'},
       {key:key('checkedOn'),label:'参考价核对日期',group,type:'date',show:enabled,required:true},
       {key:key('conditions'),label:'参考价适用条件',group,type:'textarea',show:enabled,help:'如峰谷时段、上下文阶梯、地区或缓存写入另行计费。单一价可留空。'},
@@ -35,7 +50,7 @@ export function referencePriceFields(providers:ModelProvider[],quotes:readonly M
     Object.assign(initial,{
       [key('enabled')]:quote?'yes':'no',
       [key('upstreamModel')]:quote?.upstreamModel??upstreamModel,
-      [key('currency')]:quote?.currency??'CNY',[key('unit')]:quote?.unit??'tokens',
+      [key('unit')]:quote?.unit??'tokens',
       [key('sourceUrl')]:quote?.sourceUrl??'',[key('checkedOn')]:quote?.checkedOn??'',[key('conditions')]:quote?.conditions??'',
       [key('inputPrice')]:quote?.unit==='tokens'?String(quote.inputPrice):'',
       [key('outputPrice')]:quote?.unit==='tokens'?String(quote.outputPrice):'',
@@ -43,12 +58,15 @@ export function referencePriceFields(providers:ModelProvider[],quotes:readonly M
       [key('price')]:quote&&quote.unit!=='tokens'?String(quote.price):'',
     });
   }
-  return {fields,initial,read:(values:FormValues)=>providers.flatMap(provider=>{
+  return {fields,initial,read:(values:FormValues)=>providers.flatMap<Record<string,unknown>>(provider=>{
     const key=(name:string)=>referenceKey(provider.id,name);
     const enabled=values[key('enabled')]==='yes'&&(values.providerIds?.includes(provider.id)||quotes.some(quote=>quote.providerId===provider.id));
-    if(!enabled)return [];
+    if(!enabled){
+      const original=quotes.find(quote=>quote.providerId===provider.id);
+      return keepUnconverted&&original&&!referencePriceInYuan(original,yuanPerDollar)?[original]:[];
+    }
     const base={
-      providerId:provider.id,upstreamModel:values[key('upstreamModel')],currency:values[key('currency')],unit:values[key('unit')],
+      providerId:provider.id,upstreamModel:values[key('upstreamModel')],currency:'CNY',unit:values[key('unit')],
       sourceUrl:values[key('sourceUrl')],checkedOn:values[key('checkedOn')],conditions:values[key('conditions')],
     };
     return [{...base,...(base.unit==='tokens'?{
